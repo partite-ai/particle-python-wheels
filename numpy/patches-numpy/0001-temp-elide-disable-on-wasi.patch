@@ -4,8 +4,8 @@
   * supported too by using the appropriate Windows APIs.
   */
  
--#if defined HAVE_BACKTRACE && defined HAVE_DLFCN_H && ! defined PYPY_VERSION
-+#if defined HAVE_BACKTRACE && defined HAVE_DLFCN_H && ! defined PYPY_VERSION && ! defined __wasi__
+-#if defined HAVE_BACKTRACE && defined HAVE_DLFCN_H
++#if defined HAVE_BACKTRACE && defined HAVE_DLFCN_H && ! defined __wasi__
  
  #include <feature_detection_misc.h>
  

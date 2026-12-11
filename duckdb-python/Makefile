@@ -3,7 +3,7 @@
 # Phase 2 of the DuckDB port (phase 1 = ../duckdb, the core static lib).
 # Produces:
 #
-#   out/duckdb-1.5.3-cp314-cp314-wasi_wasm32.whl
+#   out/duckdb-$(DUCKDB_PYTHON_VERSION)-cp3XX-cp3XX-wasi_wasm32.whl
 #
 # Build model (from upstream duckdb/duckdb-python, scikit-build-core +
 # CMake + pybind11):
@@ -29,7 +29,8 @@
 #     optional module isn't installed. This is why we can ship duckdb
 #     before pandas/pyarrow wheels exist.
 #
-# Tagged cp314-cp314 (not abi3): pybind11 uses the full CPython C API.
+# Tagged cp3XX-cp3XX (not abi3): pybind11 uses the full CPython C API, so
+# it's built once per Python version (../python.mk; PYTHON=3.14 for 3.14).
 #
 #   make toolchain   host venv (pybind11) + cmake into .toolchain/
 #   make configure   CMake configure only (cheap; validates cross-config)
@@ -37,8 +38,7 @@
 #   make all         toolchain → wheel
 #   make clean       wipe $(WORKDIR) + out/ (keeps .cache/)
 #
-# Prerequisite: the wasm CPython 3.14 from ../cpython (libpython3.14.so
-# + headers). The `cpython` phony recurses into ../cpython on demand.
+# Prerequisite: the wasm CPython from ../cpython (libpython + headers). The `cpython` phony recurses into ../cpython on demand.
 #
 # NOTE on machine load: this rebuilds DuckDB core + extensions + the
 # pybind11 binding. pybind11 TUs are template-heavy (multi-GB each).
@@ -58,7 +58,8 @@ DUCKDB_PYTHON_TARBALL_URL := https://github.com/duckdb/duckdb-python/archive/ref
 # subdir builds; we reuse its cached download + its porting patches.
 DUCKDB_TARBALL_URL := https://github.com/duckdb/duckdb/archive/refs/tags/v$(DUCKDB_VERSION).tar.gz
 
-PYBIND11_VERSION := 2.13.6
+# pybind11 3.x: Python 3.15 support (upstream builds 1.5.x with 3.x too).
+PYBIND11_VERSION := 3.1.0
 CMAKE_VERSION    := 3.30.5
 # binaryen's wasm-opt: post-link `-Oz` size pass on the finished module (stage 4),
 # ~20-25% smaller. It reads the module's target_features section, so no explicit
@@ -115,8 +116,8 @@ MINIZIP_URL      := https://github.com/zlib-ng/minizip-ng/archive/refs/tags/$(MI
 # Never a bare `--parallel`: with the Unix Makefiles generator that is
 # `make -j` unbounded and OOMs. pybind11 TUs are even more memory-hungry
 # than core's, so the memory cap matters more here.
-NPROC    := $(shell nproc 2>/dev/null || echo 2)
-MEM_GB   := $(shell awk '/MemTotal/ {printf "%d", $$2/1024/1024}' /proc/meminfo 2>/dev/null || echo 2)
+NPROC    := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+MEM_GB   := $(shell awk '/MemTotal/ {printf "%d", $$2/1024/1024}' /proc/meminfo 2>/dev/null || sysctl -n hw.memsize 2>/dev/null | awk '{printf "%d", $$1/1024/1024/1024}' || echo 2)
 MEM_JOBS := $(shell echo $$(( $(MEM_GB) / 2 )) )
 MEM_JOBS := $(shell echo $$(( $(MEM_JOBS) < 1 ? 1 : $(MEM_JOBS) )) )
 JOBS     ?= $(shell echo $$(( $(NPROC) < $(MEM_JOBS) ? $(NPROC) : $(MEM_JOBS) )) )
@@ -127,21 +128,14 @@ WASI_SDK_PATH       ?= /opt/wasi-sdk
 WASI_SYSROOT        := $(WASI_SDK_PATH)/share/wasi-sysroot
 WASI_SYSROOT_SHARED := $(WASI_SYSROOT)/lib/wasm32-wasip2
 
-# We don't use the SDK's eh/ multilib directly (it's non-PIC,
-# incompatible with our -fPIC -shared module) — instead we link a PIC+exceptions
-# C++ runtime we build ourselves (see ../cxx-eh-pic-runtime/).
-# PIC + exceptions C++ runtime (libc++/libc++abi/libunwind), built from LLVM
-# source by ../cxx-eh-pic-runtime/build.sh. Linked statically into the module.
-CXX_EH_PIC_PREFIX   ?= $(HOME)/cxx-eh-pic-install
-CXX_EH_PIC_LIBDIR   := $(CXX_EH_PIC_PREFIX)/lib
+# wasi-sdk's exceptions C++ runtime (libc++/libc++abi/libunwind), as PIC
+# shared libraries (wasi-sdk 35+). The particle Python runtime provides
+# these; the module links against them rather than carrying its own copy.
+CXX_EH_LIBDIR       := $(WASI_SYSROOT_SHARED)/eh
 
-# wasm CPython 3.14 (built by ../cpython). Mirrors the path convention
-# in ../pyyaml/Makefile and ../cryptography/Makefile.
+# The wasm CPython (built by ../cpython; paths in ../python.mk).
 CPYTHON_DIR      := $(THIS_DIR)../cpython
-CPYTHON_REV      := 0e13686da8bb881b059d35e23c32bcd2e6440099
-CPYTHON_WASI_DIR := $(HOME)/cargo-target/cpython-$(CPYTHON_REV)/cpython/builddir/wasi
-CPYTHON_INCLUDE  := $(CPYTHON_WASI_DIR)/install/include/python3.14
-CPYTHON_LIB      := $(CPYTHON_WASI_DIR)/libpython3.14.so
+include $(THIS_DIR)../python.mk
 
 # Cross-compiling pybind11 against a wasm CPython takes TWO things, for
 # two different reasons (both needed):
@@ -150,7 +144,7 @@ CPYTHON_LIB      := $(CPYTHON_WASI_DIR)/libpython3.14.so
 #     the configure recipe). pybind's classic FindPythonLibsNew runs the
 #     HOST python to read EXT_SUFFIX + INCLUDEPY from sysconfig; pointing
 #     it at the TARGET's cross-built sysconfigdata makes those come back
-#     as the wasm values (.cpython-314-wasm32-wasi.so + the target
+#     as the wasm values (.cpython-3XX-wasm32-wasi.so + the target
 #     include dir) instead of the host's. (Pyodide uses the same trick.)
 #
 #  2. -DPYBIND11_USE_CROSSCOMPILING=ON. FindPythonLibsNew ALSO checks
@@ -170,8 +164,7 @@ CPYTHON_LIB      := $(CPYTHON_WASI_DIR)/libpython3.14.so
 #     PYTHON_INCLUDE_DIR with that host path and the binding TUs include
 #     the host's pyport.h → "LONG_BIT definition appears wrong for
 #     platform". OVERWRITE=OFF makes pybind keep the values we pass.
-CPYTHON_SYSCONFIG_DIR  := $(CPYTHON_WASI_DIR)/install/lib/python3.14
-CPYTHON_SYSCONFIG_NAME := _sysconfigdata__wasi_wasm32-wasi
+# (CPYTHON_SYSCONFIG_DIR / CPYTHON_SYSCONFIG_NAME come from ../python.mk.)
 
 # Sibling phase-1 subdir — we reuse its tarball cache + porting patches.
 CORE_DIR     := $(THIS_DIR)../duckdb
@@ -179,7 +172,7 @@ CORE_PATCHES := $(wildcard $(CORE_DIR)/patches-duckdb/*.patch)
 
 # Heavy trees under $HOME (virtiofs blocks utime during CMake builds);
 # .cache + out stay in-tree.
-WORKDIR       ?= $(HOME)/.cache/particle/wheels-duckdb-python
+WORKDIR       ?= $(HOME)/.cache/particle/wheels-duckdb-python/py$(PYTHON)-$(SDK_ID)
 TOOLCHAIN_DIR := $(WORKDIR)/toolchain
 BUILD_DIR     := $(WORKDIR)/build
 CACHE_DIR     := $(THIS_DIR).cache
@@ -223,9 +216,8 @@ DPY_TARBALL  := $(CACHE_DIR)/duckdb-python-$(DUCKDB_PYTHON_VERSION).tar.gz
 CORE_TARBALL := $(CORE_DIR)/.cache/duckdb-$(DUCKDB_VERSION).tar.gz
 CORE_TARBALL_LOCAL := $(CACHE_DIR)/duckdb-$(DUCKDB_VERSION).tar.gz
 
-EXT_SUFFIX := .cpython-314-wasm32-wasi.so
 
-WHEEL := $(OUT_DIR)/duckdb-$(DUCKDB_PYTHON_VERSION)-cp314-cp314-wasi_wasm32.whl
+WHEEL := $(OUT_DIR)/duckdb-$(DUCKDB_PYTHON_VERSION)-$(WHEEL_TAG).whl
 
 # Host arch for the CMake tarball.
 HOST_ARCH := $(shell uname -m)
@@ -260,7 +252,7 @@ BINARYEN_TARBALL     := $(CACHE_DIR)/binaryen-version_$(BINARYEN_VERSION)-$(BINA
 # DPY_CFLAGS, so it flows into CMAKE_C_FLAGS/CMAKE_CXX_FLAGS. A mode flip
 # bumps the build-mode stamp below, which is a prerequisite of the CMake
 # configure (forcing a reconfigure so the new flags take) and of the
-# hand-compiled OPNEW/MMAN objects. The wheel keeps its normal filename, so
+# hand-compiled MMAN objects. The wheel keeps its normal filename, so
 # a DEBUG build OVERWRITES the release wheel in out/ — rebuild without DEBUG
 # before the root `make` collects into dist/.
 #
@@ -357,21 +349,14 @@ MMAN_STUB_OBJ := $(BUILD_DIR)/wasi-mman-stub.o
 #   dropped. The C++ runtime ABI is identical for both (same __cxa_throw /
 #   personality / __wasm_lpad_context imports), so this is a pure codegen
 #   change — no runtime-symbol impact.
-# -fvisibility=hidden + -fvisibility-inlines-hidden + _LIBCPP_DISABLE_VISIBILITY
-# _ANNOTATIONS: make the statically-linked C++ runtime FULLY hidden/local. The
-# dicej dyld does NOT satisfy a module's own env imports from its own exports —
-# it looks in other modules (the C-only CPython main module, which has no
-# libc++). So any libc++ symbol left at default visibility becomes an
-# unsatisfiable env import ("... is not exported in module" at dlopen). The
-# define drops libc++'s _LIBCPP_EXPORTED_FROM_ABI annotations so its symbols
-# follow -fvisibility=hidden — both the extern-template members pulled from our
-# hermetic libc++.a AND the vague-linkage ones emitted in duckdb's own TUs
-# (e.g. std::stringstream dtors/thunks). Pairs with the HERMETIC_STATIC_LIBRARY
-# build of ../cxx-eh-pic-runtime. PyInit__duckdb stays exported (PyMODINIT_FUNC
-# forces default visibility on it).
+# -fvisibility=hidden + -fvisibility-inlines-hidden: keep duckdb's own
+# symbols (and the inline C++ it instantiates) local to the module. libc++'s
+# own symbols keep their default visibility (its _LIBCPP_EXPORTED_FROM_ABI
+# annotations), so references to them are imports, which link to the
+# runtime's libc++.so / libc++abi.so. PyInit__duckdb stays exported
+# (PyMODINIT_FUNC forces default visibility on it).
 DPY_CFLAGS := -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
               -fvisibility=hidden -fvisibility-inlines-hidden \
-              -D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS \
               -DDUCKDB_WASM=1 \
               -DFSST_MUST_ALIGN \
               $(WASI_EMULATED_DEFS) \
@@ -401,34 +386,19 @@ DPY_MODULE_LDFLAGS := -fwasm-exceptions $(LTO_FLAGS) $(LTO_LINK_FLAGS) \
                       $(WASI_EMULATED_LIBS) \
                       $(EMULATED_MMAN_OBJ) $(MMAN_STUB_OBJ)
 
-# Statically link our PIC + exceptions C++ runtime INTO the module. clang++
-# does not auto-add a C++ runtime for a -shared side module, and the embedding
-# (dicej CPython) is C and exports none of it, so without this the whole C++
-# runtime — operator new/delete, the __cxa_* exception ABI, _Unwind_*,
-# __cpp_exception — becomes unresolved env imports and the module fails to load
-# ("__cxa_allocate_exception is not exported"). We CANNOT use wasi-sdk's eh/
-# multilib (non-PIC), hence ../cxx-eh-pic-runtime/.
-#
-# Order matters: the operator-new override (strong) must precede libc++abi
-# (whose operator new is weak → otherwise imported). These go through
-# CMAKE_CXX_STANDARD_LIBRARIES, which CMake appends AFTER the object files, so
-# the archives are pulled to satisfy the objects' references (whereas
-# CMAKE_MODULE_LINKER_FLAGS land BEFORE the objects and wouldn't pull them).
-OPNEW_SRC := $(THIS_DIR)wasi-operator-new.cpp
-OPNEW_OBJ := $(BUILD_DIR)/wasi-operator-new.o
-DPY_CXX_STANDARD_LIBS := $(OPNEW_OBJ) \
-                         $(CXX_EH_PIC_LIBDIR)/libc++.a \
-                         $(CXX_EH_PIC_LIBDIR)/libc++abi.a \
-                         $(CXX_EH_PIC_LIBDIR)/libunwind.a
+# Link the shared C++ runtime: the module NEEDs libc++.so, libc++abi.so and
+# libunwind.so (which defines the __cpp_exception tag every C++ module
+# shares), and imports operator new/delete, the __cxa_* exception ABI and
+# _Unwind_* from them. The -l: names pick the shared libraries over the
+# static archives in the same directory. These go through
+# CMAKE_CXX_STANDARD_LIBRARIES, which CMake appends after the objects.
+DPY_CXX_STANDARD_LIBS := -L$(CXX_EH_LIBDIR) -l:libc++.so -l:libc++abi.so -l:libunwind.so
 
 # ---- phony entry points --------------------------------------------------
 
-.PHONY: all toolchain configure wheel clean cpython check-host-deps cxx-eh-runtime
+.PHONY: all toolchain configure wheel clean cpython check-host-deps
 
 all: wheel
-
-# Build just the PIC+exceptions C++ runtime (handy to validate it independently).
-cxx-eh-runtime: $(CXX_EH_PIC_LIBDIR)/libc++abi.a
 
 check-host-deps:
 	@command -v curl >/dev/null || { echo "ERROR: curl not on PATH"; exit 1; }
@@ -440,7 +410,7 @@ check-host-deps:
 
 # wasm CPython built on demand by ../cpython (its own up-to-date check).
 cpython:
-	$(MAKE) -C $(CPYTHON_DIR)
+	$(MAKE) -C $(CPYTHON_DIR) PYTHON=$(PYTHON)
 
 # =============================================================================
 # Stage 1: toolchain (host pybind11 venv + cmake)
@@ -474,9 +444,9 @@ $(WASM_OPT): | $(BINARYEN_TARBALL)
 
 # Host venv carries pybind11 only — we need its CMake config package
 # (find_package(pybind11 CONFIG)) and its headers, NOT a target python.
-$(HOST_PYTHON): | check-host-deps
+$(HOST_PYTHON): | check-host-deps cpython
 	@mkdir -p $(TOOLCHAIN_DIR)
-	uv venv --python 3.14 $(HOST_PYVENV)
+	uv venv --python $(BUILD_PYTHON) $(HOST_PYVENV)
 	uv pip install --python $(HOST_PYTHON) pybind11==$(PYBIND11_VERSION)
 
 # =============================================================================
@@ -535,8 +505,8 @@ $(BUILD_DIR)/.patched: $(DPY_TARBALL) $(CORE_TARBALL_LOCAL) $(CORE_PATCHES)
 #     venv's installed config package.
 #   * We hand pybind11/FindPython the TARGET (wasm) headers via
 #     PYTHON_INCLUDE_DIR and force the module extension so the output is
-#     named _duckdb.cpython-314-wasm32-wasi.so. PYTHON_EXECUTABLE is the
-#     host 3.14 (only used by pybind for detection; nothing target-side
+#     named _duckdb$(EXT_SUFFIX). PYTHON_EXECUTABLE is the host
+#     venv's (only used by pybind for detection; nothing target-side
 #     runs at build time).
 #   * Python symbols are NOT linked — DPY_MODULE_LDFLAGS resolves them as
 #     dynamic env imports at load (same model as the other wheels), so we
@@ -721,34 +691,16 @@ $(MMAN_STUB_OBJ): $(MMAN_STUB_SRC) $(BUILD_MODE_STAMP) | $(CMAKE)
 	$(WASI_SDK_PATH)/bin/clang --target=wasm32-wasip2 -O2 $(DEBUG_CFLAGS) -fPIC -fvisibility=hidden \
 	    -D_WASI_EMULATED_MMAN -c $< -o $@
 
-# Strong operator new/delete override (see wasi-operator-new.cpp). Built with
-# exceptions (throwing operator new uses std::bad_alloc) and hidden visibility
-# to match DPY_CFLAGS (keep the whole C++ runtime local, not env-imported).
-$(OPNEW_OBJ): $(OPNEW_SRC) $(BUILD_MODE_STAMP) | $(CMAKE)
-	@mkdir -p $(BUILD_DIR)
-	$(WASI_SDK_PATH)/bin/clang++ --target=wasm32-wasip2 -O2 $(DEBUG_CFLAGS) -fPIC \
-	    -fvisibility=hidden -fvisibility-inlines-hidden -D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS \
-	    -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -c $< -o $@
-
-# The PIC + exceptions C++ runtime (one-time ~15min build from LLVM source).
-# Built only if missing; mirrors what wasi-sdk would ship if it built eh+PIC.
-CXX_EH_PIC_BUILD := $(THIS_DIR)../cxx-eh-pic-runtime/build.sh
-$(CXX_EH_PIC_LIBDIR)/libc++abi.a: $(CXX_EH_PIC_BUILD) | $(CMAKE)
-	@echo "  building PIC+exceptions C++ runtime via $(CXX_EH_PIC_BUILD) ..."
-	WASI_SDK_PATH=$(WASI_SDK_PATH) PREFIX=$(CXX_EH_PIC_PREFIX) \
-	CMAKE=$(CMAKE) JOBS=$(JOBS) bash $(CXX_EH_PIC_BUILD)
-
 # Keep-list for the post-link export prune (see the metadce step below). The
 # -shared link exports every default-visibility symbol; that's ~283 entries,
 # almost all of them third-party vendored API (duckdb_zstd / duckdb_lz4 /
 # duckdb_yyjson, whose ZSTDLIB_VISIBLE / LZ4LIB_API macros force
-# visibility("default") past our -fvisibility=hidden) plus the replaceable
-# operator new/delete. None of that is a public surface — the module only needs
+# visibility("default") past our -fvisibility=hidden). None of that is a public surface — the module only needs
 # to expose PyInit__duckdb (the import hook), _initialize + __wasm_apply_data_relocs
-# (the dyld's reactor-init + relocation entry points) and the __cpp_exception tag.
+# (the dyld's reactor-init + relocation entry points).
 WASM_EXPORTS_GRAPH := $(THIS_DIR)wasm-keep-exports.json
 
-$(BUILD_DIR)/_duckdb$(EXT_SUFFIX): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN_OBJ) $(MMAN_STUB_OBJ) $(OPNEW_OBJ) $(CXX_EH_PIC_LIBDIR)/libc++abi.a $(WASM_OPT) $(WASM_EXPORTS_GRAPH)
+$(BUILD_DIR)/_duckdb$(EXT_SUFFIX): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN_OBJ) $(MMAN_STUB_OBJ) $(WASM_OPT) $(WASM_EXPORTS_GRAPH)
 	@echo "  building _duckdb with JOBS=$(JOBS) (nproc=$(NPROC), mem=$(MEM_GB)GB)"
 	$(CMAKE) --build $(CMAKE_BUILD) --parallel $(JOBS) --target _duckdb
 	@# Locate the built module (pybind names it _duckdb<EXT_SUFFIX>).
@@ -759,8 +711,8 @@ $(BUILD_DIR)/_duckdb$(EXT_SUFFIX): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN
 	@# Post-link passes (SKIPPED under DEBUG — both discard the DWARF/name info
 	@# that DEBUG=1 exists to keep, and the module isn't stripped then):
 	@#  1. wasm-metadce prunes the export list down to the keep-set in
-	@#     $(WASM_EXPORTS_GRAPH) (PyInit + dyld reactor-init/reloc + the EH tag),
-	@#     dropping ~279 leaked third-party/operator-new exports and dead-code-
+	@#     $(WASM_EXPORTS_GRAPH) (PyInit + dyld reactor-init/reloc),
+	@#     dropping ~279 leaked third-party exports and dead-code-
 	@#     eliminating anything only those exports kept alive (e.g. zstd/lz4 file
 	@#     helpers duckdb never calls). It preserves dylink.0 + every import.
 	@#  2. wasm-opt -Oz reads the module's target_features section (auto-enabling
@@ -780,7 +732,7 @@ $(BUILD_DIR)/_duckdb$(EXT_SUFFIX): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN
 # Stage 5: wheel assembly
 # =============================================================================
 # Layout (matches PyPI duckdb wheels, minus optional adbc/stubs for v0):
-#   _duckdb.cpython-314-wasm32-wasi.so   compiled pybind11 module (root)
+#   _duckdb.cpython-3XX-wasm32-wasi.so   compiled pybind11 module (root)
 #   duckdb/                              pure-Python package (imports _duckdb)
 
 wheel: $(WHEEL)
@@ -794,7 +746,7 @@ $(WHEEL): $(BUILD_DIR)/_duckdb$(EXT_SUFFIX)
 	find $(BUILD_DIR)/wheel -name '__pycache__' -type d -exec rm -rf {} +
 	printf 'Metadata-Version: 2.1\nName: duckdb\nVersion: %s\nSummary: DuckDB analytical database, cross-built for wasm32-wasip2 (pybind11 binding; numpy/pandas/pyarrow optional at runtime)\nRequires-Python: >=3.10\nLicense: MIT\n' "$(DUCKDB_PYTHON_VERSION)" \
 	  > $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info/METADATA
-	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-duckdb 0.1\nRoot-Is-Purelib: false\nTag: cp314-cp314-wasi_wasm32\n' \
+	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-duckdb 0.1\nRoot-Is-Purelib: false\nTag: $(WHEEL_TAG)\n' \
 	  > $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info/WHEEL
 	@mkdir -p $(OUT_DIR)
 	cd $(THIS_DIR) && go run zip-wheel.go $(BUILD_DIR)/wheel $(WHEEL)

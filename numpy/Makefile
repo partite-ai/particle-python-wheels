@@ -1,7 +1,7 @@
-# numpy/Makefile — NumPy 2.4.6 wheel for wasm32-wasip2.
+# numpy/Makefile — NumPy wheel for wasm32-wasip2.
 #
 # Produces:
-#   out/numpy-2.4.6-cp314-cp314-wasi_wasm32.whl
+#   out/numpy-$(NUMPY_VERSION)-cp3XX-cp3XX-wasi_wasm32.whl
 #
 # NumPy 2.4 builds with meson-python (NOT the old setup.py/numpy.distutils
 # path). So this drives a meson cross-compile, carrying over the three
@@ -25,7 +25,8 @@
 # not a sysconfig var the trick can redirect — it reads os.uname()). So we
 # retag the platform to wasi_wasm32 after the build, like ../cryptography.
 #
-# Tagged cp314-cp314 (NumPy's C extensions use CPython internals; per-minor).
+# Tagged cp3XX-cp3XX (NumPy's C extensions use CPython internals; per-minor),
+# so it's built once per Python version (../python.mk; PYTHON=3.14 for 3.14).
 #
 #   make toolchain   host venv (meson/ninja/cython/build/meson-python)
 #   make configure   meson setup only (cheap; validates the cross-file)
@@ -33,26 +34,26 @@
 #   make all         toolchain → wheel
 #   make clean       wipe $(WORKDIR) + out/ (keeps .cache/)
 #
-# Prerequisite: wasm CPython 3.14 from ../cpython (headers + sysconfigdata
-# + libpython3.14.so). The `cpython` phony recurses on demand.
+# Prerequisite: the wasm CPython from ../cpython (headers + sysconfigdata
+# + libpython). The `cpython` phony recurses on demand.
 
 THIS_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 # ---- versions / sources --------------------------------------------------
 
-NUMPY_VERSION := 2.4.6
-NUMPY_SDIST_URL := https://files.pythonhosted.org/packages/d0/ad/fed0499ce6a338d2a03ebae59cd15093910c8875328855781952abf6c2fe/numpy-$(NUMPY_VERSION).tar.gz
+NUMPY_VERSION := 2.5.5
+NUMPY_SDIST_URL := https://files.pythonhosted.org/packages/source/n/numpy/numpy-$(NUMPY_VERSION).tar.gz
 
 # Host build tooling (installed into the venv). meson-python pulls meson;
 # pin ninja + cython to known-good. Cython >=3.0.6 per numpy pyproject.
-MESON_PYTHON_VERSION := 0.18.0
-CYTHON_VERSION       := 3.1.1
+MESON_PYTHON_VERSION := 0.22.1
+CYTHON_VERSION       := 3.3.2
 NINJA_VERSION        := 1.11.1.1
 BUILD_VERSION        := 1.2.2
 
 # ---- build parallelism (see ../duckdb/Makefile for the full rationale) ---
-NPROC    := $(shell nproc 2>/dev/null || echo 2)
-MEM_GB   := $(shell awk '/MemTotal/ {printf "%d", $$2/1024/1024}' /proc/meminfo 2>/dev/null || echo 2)
+NPROC    := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+MEM_GB   := $(shell awk '/MemTotal/ {printf "%d", $$2/1024/1024}' /proc/meminfo 2>/dev/null || sysctl -n hw.memsize 2>/dev/null | awk '{printf "%d", $$1/1024/1024/1024}' || echo 2)
 MEM_JOBS := $(shell echo $$(( $(MEM_GB) / 2 )) )
 MEM_JOBS := $(shell echo $$(( $(MEM_JOBS) < 1 ? 1 : $(MEM_JOBS) )) )
 JOBS     ?= $(shell echo $$(( $(NPROC) < $(MEM_JOBS) ? $(NPROC) : $(MEM_JOBS) )) )
@@ -64,14 +65,9 @@ WASI_SYSROOT        := $(WASI_SDK_PATH)/share/wasi-sysroot
 WASI_SYSROOT_SHARED := $(WASI_SYSROOT)/lib/wasm32-wasip2
 
 CPYTHON_DIR      := $(THIS_DIR)../cpython
-CPYTHON_REV      := 0e13686da8bb881b059d35e23c32bcd2e6440099
-CPYTHON_WASI_DIR := $(HOME)/cargo-target/cpython-$(CPYTHON_REV)/cpython/builddir/wasi
-CPYTHON_INCLUDE  := $(CPYTHON_WASI_DIR)/install/include/python3.14
-CPYTHON_LIB      := $(CPYTHON_WASI_DIR)/libpython3.14.so
-CPYTHON_SYSCONFIG_DIR  := $(CPYTHON_WASI_DIR)/install/lib/python3.14
-CPYTHON_SYSCONFIG_NAME := _sysconfigdata__wasi_wasm32-wasi
+include $(THIS_DIR)../python.mk
 
-WORKDIR       ?= $(HOME)/.cache/particle/wheels-numpy
+WORKDIR       ?= $(HOME)/.cache/particle/wheels-numpy/py$(PYTHON)-$(SDK_ID)
 TOOLCHAIN_DIR := $(WORKDIR)/toolchain
 BUILD_DIR     := $(WORKDIR)/build
 CACHE_DIR     := $(THIS_DIR).cache
@@ -94,7 +90,7 @@ NUMPY_PATCHES := $(wildcard $(THIS_DIR)patches-numpy/*.patch)
 CC_WRAP  := $(BUILD_DIR)/wasi-cc
 CXX_WRAP := $(BUILD_DIR)/wasi-cxx
 
-WHEEL := $(OUT_DIR)/numpy-$(NUMPY_VERSION)-cp314-cp314-wasi_wasm32.whl
+WHEEL := $(OUT_DIR)/numpy-$(NUMPY_VERSION)-$(WHEEL_TAG).whl
 
 # ---- debug symbols (DEBUG=1) --------------------------------------------
 # `make DEBUG=1` adds DWARF (-g) to the meson compile without lowering
@@ -139,7 +135,7 @@ NUMPY_C_ARGS := '--target=wasm32-wasip2', '-msimd128', '-D__EMSCRIPTEN__=1', '-D
 
 # c_link_args: import-dynamic pattern (Python C API + libc + the wasi
 # emulated-* symbols all resolved at .so-load by the embedding's dyld —
-# libpython3.14.so provides them). We deliberately DON'T link -l:libc.so
+# libpython provides them). We deliberately DON'T link -l:libc.so
 # or the emulated libs here: that shared libc can't link into meson's
 # feature-CHECK executables ("attempted static link of dynamic object"),
 # and import-dynamic already turns those undefined symbols into load-time
@@ -151,6 +147,18 @@ NUMPY_C_ARGS := '--target=wasm32-wasip2', '-msimd128', '-D__EMSCRIPTEN__=1', '-D
 # as LLD (meson knows it) AND emits core wasm shared modules — what the
 # embedding dlopen's (like cffi/duckdb), not wasip2 components.
 NUMPY_LINK_ARGS := '--target=wasm32-wasip2', '-fuse-ld=lld', '-Wl,--unresolved-symbols=import-dynamic', '-Wl,--allow-undefined'
+
+# C++: wasm exception handling (-fwasm-exceptions; the standard proposal,
+# not LLVM's legacy encoding), linked against the C++ runtime the particle
+# Python runtime provides: wasi-sdk's exceptions build of libc++,
+# libc++abi and libunwind, as shared libraries (eh/). A C++ exception then
+# propagates and is caught as C++ intends, across modules too, since every
+# module shares the runtime's one exception tag. -nostdlib++ and the
+# explicit -l: names keep the driver from picking the static archives or
+# the no-exceptions runtime. libunwind is named because the exception tag
+# and landing-pad context live there, and the driver doesn't link it.
+NUMPY_CPP_ARGS := $(NUMPY_C_ARGS), '-fwasm-exceptions', '-mllvm', '-wasm-use-legacy-eh=false'
+NUMPY_CPP_LINK_ARGS := $(NUMPY_LINK_ARGS), '-fwasm-exceptions', '-nostdlib++', '-L$(WASI_SYSROOT_SHARED)/eh', '-l:libc++.so', '-l:libc++abi.so', '-l:libunwind.so'
 
 # Meson project options for a single-threaded, BLAS-less, SIMD-free build.
 MESON_OPTS := -Dallow-noblas=true \
@@ -173,7 +181,7 @@ check-host-deps:
 	@test -d $(WASI_SDK_PATH) || { echo "ERROR: WASI_SDK_PATH=$(WASI_SDK_PATH) missing"; exit 1; }
 
 cpython:
-	$(MAKE) -C $(CPYTHON_DIR)
+	$(MAKE) -C $(CPYTHON_DIR) PYTHON=$(PYTHON)
 
 # =============================================================================
 # Stage 1: host toolchain venv
@@ -181,9 +189,9 @@ cpython:
 
 toolchain: $(HOST_PYTHON)
 
-$(HOST_PYTHON): | check-host-deps
+$(HOST_PYTHON): | check-host-deps cpython
 	@mkdir -p $(TOOLCHAIN_DIR)
-	uv venv --python 3.14 $(HOST_PYVENV)
+	uv venv --python $(BUILD_PYTHON) $(HOST_PYVENV)
 	uv pip install --python $(HOST_PYTHON) \
 	  meson-python==$(MESON_PYTHON_VERSION) \
 	  cython==$(CYTHON_VERSION) \
@@ -232,7 +240,7 @@ $(BUILD_DIR)/.patched: $(NUMPY_SRC)/pyproject.toml $(NUMPY_PATCHES)
 # -D__EMSCRIPTEN__=1 masquerade so numpy's meson.build takes its emscripten
 # branches. needs_exe_wrapper=true: meson must not try to RUN wasm binaries
 # during configure (it falls back to safe defaults for run-checks).
-$(CROSSFILE): $(HOST_PYTHON) $(BUILD_MODE_STAMP) | $(BUILD_DIR)/.patched
+$(CROSSFILE): $(HOST_PYTHON) $(BUILD_MODE_STAMP) $(THIS_DIR)Makefile $(THIS_DIR)../python.mk | $(BUILD_DIR)/.patched
 	@mkdir -p $(BUILD_DIR)
 	@# Generate the --start-group/--end-group-stripping clang wrappers.
 	@printf '%s\n' \
@@ -268,9 +276,9 @@ $(CROSSFILE): $(HOST_PYTHON) $(BUILD_MODE_STAMP) | $(BUILD_DIR)/.patched
 	  '' \
 	  '[built-in options]' \
 	  "c_args = [$(NUMPY_C_ARGS)]" \
-	  "cpp_args = [$(NUMPY_C_ARGS)]" \
+	  "cpp_args = [$(NUMPY_CPP_ARGS)]" \
 	  "c_link_args = [$(NUMPY_LINK_ARGS)]" \
-	  "cpp_link_args = [$(NUMPY_LINK_ARGS)]" \
+	  "cpp_link_args = [$(NUMPY_CPP_LINK_ARGS)]" \
 	  > $(CROSSFILE)
 	@echo "✓  cross-file: $(CROSSFILE)"
 
@@ -329,8 +337,8 @@ $(WHEEL): $(CROSSFILE) | cpython
 	@# meson-python tags with the host platform; retag to wasi_wasm32 and
 	@# drop the original (--remove), mirroring ../cryptography.
 	$(HOST_PYTHON) -m wheel tags --platform-tag wasi_wasm32 --remove \
-	  $(BUILD_DIR)/dist/numpy-$(NUMPY_VERSION)-cp314-cp314-*.whl
-	cp $(BUILD_DIR)/dist/numpy-$(NUMPY_VERSION)-cp314-cp314-wasi_wasm32.whl $(WHEEL)
+	  $(BUILD_DIR)/dist/numpy-$(NUMPY_VERSION)-$(PY_TAG)-$(PY_TAG)-*.whl
+	cp $(BUILD_DIR)/dist/numpy-$(NUMPY_VERSION)-$(WHEEL_TAG).whl $(WHEEL)
 	@printf '✓  numpy wheel: '; ls -lh $(WHEEL) | awk '{print $$5"  "$$NF}'
 
 # =============================================================================

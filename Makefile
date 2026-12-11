@@ -1,24 +1,29 @@
 # Root Makefile — orchestrates the WASI Python-wheels build.
 #
 # Subdirectories each have their own self-contained Makefile:
-#   cpython/         WASI cross-build of CPython 3.14 (libpython3.14.so
-#                    + headers; consumed by the wheel builds, not a
-#                    wheel itself).
+#   cpython/         WASI cross-build of CPython (libpython + headers;
+#                    consumed by the wheel builds, not a wheel itself).
 #   libffi-wasi/     libffi static lib for wasm32-wasip2 (consumed by
 #                    cffi, not a wheel itself).
-#   cffi/            cffi wheel (cp314, wasm32-wasip2).
-#   cryptography/    cryptography wheel (cp314, wasm32-wasip2).
-#   pydantic-core/   pydantic-core wheel (cp314, wasm32-wasip2).
-#   regex/           regex wheel (mrab-regex; cp314, wasm32-wasip2).
-#   pyyaml/          PyYAML wheel + libyaml.a cross-build (cp314,
-#                    wasm32-wasip2).
-#   duckdb/          DuckDB v1.5.3 cross-build as libduckdb_static.a
-#                    + headers for wasm32-wasip2. Supporting input
-#                    for a future duckdb Python wheel; not a wheel
-#                    itself yet.
+#   cffi/            cffi wheel.
+#   cryptography/    cryptography wheel (abi3: built once).
+#   pydantic-core/   pydantic-core wheel.
+#   regex/           regex wheel (mrab-regex).
+#   pyyaml/          PyYAML wheel + libyaml.a cross-build.
+#   duckdb/          DuckDB cross-build as libduckdb_static.a + headers
+#                    for wasm32-wasip2. Supporting input, not a wheel.
+#   duckdb-python/   duckdb wheel.
+#   numpy/, pandas/  numpy and pandas wheels.
+#
+# Python versions: python.mk lists them (PYTHON_VERSIONS). Every wheel
+# but cryptography is built once per version, since its extension only
+# loads on the Python it was compiled for; cryptography's is abi3, so
+# one build serves them all. PYTHONS limits a build to some versions:
+#
+#   make PYTHONS=3.15
 #
 # This file:
-#   1. Drives the four sub-builds in dependency order.
+#   1. Drives the sub-builds in dependency order, for each version.
 #   2. Collects the produced wheels into ./dist/.
 #   3. Emits a PEP 503 simple-repository index under ./dist/simple/.
 #
@@ -44,6 +49,9 @@
 # rebuild without DEBUG before `make wheels` collects into ./dist/.
 
 THIS_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+include $(THIS_DIR)python.mk
+
+PYTHONS ?= $(PYTHON_VERSIONS)
 
 DIST_DIR  := $(THIS_DIR)dist
 INDEX_DIR := $(DIST_DIR)/simple
@@ -60,6 +68,24 @@ DUCKDB_PYTHON_DIR := $(THIS_DIR)duckdb-python
 NUMPY_DIR         := $(THIS_DIR)numpy
 PANDAS_DIR        := $(THIS_DIR)pandas
 
+# The wheels built once per Python version.
+PER_VERSION_DIRS := $(CFFI_DIR) $(PYDANTIC_CORE_DIR) $(REGEX_DIR) $(PYYAML_DIR) \
+                    $(DUCKDB_PYTHON_DIR) $(NUMPY_DIR) $(PANDAS_DIR)
+
+# $(call each-python,<dir>): make <dir> once per version in PYTHONS.
+each-python = set -e; for v in $(PYTHONS); do $(MAKE) -C $(1) PYTHON=$$v; done
+
+# scripts/check-wheel-abi.py checks each collected wheel's modules
+# against its tag. It runs on the native interpreter of the abi3 floor
+# version, which the cryptography build always makes, against that
+# version's stable ABI list.
+ABI3_CPYTHON    := $(HOME)/cargo-target/cpython-$(PYTHON_$(ABI3_PYTHON)_BUILD_ID)-$(SDK_ID)/cpython
+CHECK_PYTHON    := $(ABI3_CPYTHON)/builddir/build/install/bin/python$(ABI3_PYTHON)
+STABLE_ABI_TOML := $(ABI3_CPYTHON)/Misc/stable_abi.toml
+
+# sha256sum, or macOS's equivalent.
+SHA256SUM := $(shell command -v sha256sum >/dev/null && echo sha256sum || echo 'shasum -a 256')
+
 # ---- top-level entry points ---------------------------------------------
 
 .PHONY: all wheels index clean \
@@ -72,37 +98,38 @@ all: index
 # Makefile is authoritative for up-to-date-ness, so making these
 # phony means we always delegate the decision.
 cpython:
-	$(MAKE) -C $(CPYTHON_DIR)
+	$(call each-python,$(CPYTHON_DIR))
 
 libffi-wasi:
 	$(MAKE) -C $(LIBFFI_DIR)
 
 # cffi needs both the wasm CPython (headers) and our libffi port.
 cffi: cpython libffi-wasi
-	$(MAKE) -C $(CFFI_DIR)
+	$(call each-python,$(CFFI_DIR))
 
 # cryptography only needs the wasm CPython (libpython.so + headers);
-# it brings its own AWS-LC + host-python cffi codegen.
-cryptography: cpython
+# it brings its own AWS-LC + host-python cffi codegen. It's abi3, built
+# once, against the oldest Python: its own Makefile builds that CPython.
+cryptography:
 	$(MAKE) -C $(CRYPTOGRAPHY_DIR)
 
 # pydantic-core is pure Rust + PyO3 against the wasm CPython — no C deps,
 # no host-python codegen.
 pydantic-core: cpython
-	$(MAKE) -C $(PYDANTIC_CORE_DIR)
+	$(call each-python,$(PYDANTIC_CORE_DIR))
 
 # regex is a hand-compiled C extension against the wasm CPython —
 # closest in shape to cffi (no setuptools, manual wheel assembly).
 regex: cpython
-	$(MAKE) -C $(REGEX_DIR)
+	$(call each-python,$(REGEX_DIR))
 
 # pyyaml builds libyaml.a (autotools, cross-compiled), runs Cython on
 # _yaml.pyx, then compiles + links the resulting _yaml.c — heaviest of
 # the hand-built wheels.
 pyyaml: cpython
-	$(MAKE) -C $(PYYAML_DIR)
+	$(call each-python,$(PYYAML_DIR))
 
-# duckdb cross-builds the DuckDB v1.5.3 C++ engine as libduckdb_static.a
+# duckdb cross-builds the DuckDB C++ engine as libduckdb_static.a
 # for wasm32-wasip2 (CMake + wasi-sdk; -fwasm-exceptions, threads off,
 # extensions off). Phase 1 only — produces a supporting static lib +
 # headers, not a wheel. No CPython dependency since the engine itself
@@ -118,21 +145,21 @@ duckdb:
 # does its own core build, since the binding links CMake targets, not a
 # prebuilt .a.)
 duckdb-python: cpython
-	$(MAKE) -C $(DUCKDB_PYTHON_DIR)
+	$(call each-python,$(DUCKDB_PYTHON_DIR))
 
-# numpy cross-builds NumPy 2.4.6 via meson-python against the wasm CPython
+# numpy cross-builds NumPy via meson-python against the wasm CPython
 # (BLAS-less, single-threaded, wasm SIMD128; emscripten code-path masquerade).
 # Independent of duckdb; needs the wasm CPython, so depends on cpython.
 numpy: cpython
-	$(MAKE) -C $(NUMPY_DIR)
+	$(call each-python,$(NUMPY_DIR))
 
-# pandas cross-builds pandas 3.0.3 via meson-python. Build inputs are the
+# pandas cross-builds pandas via meson-python. Build inputs are the
 # wasm CPython + a HOST numpy (installed by pandas' own toolchain, for C
 # headers). numpy here is the RUNTIME companion (pandas can't run without
 # it), so we also build the wasi numpy wheel to keep the data stack
 # coherent — but it is not a compile-time input to pandas.
 pandas: cpython numpy
-	$(MAKE) -C $(PANDAS_DIR)
+	$(call each-python,$(PANDAS_DIR))
 
 # ---- wheel collection ---------------------------------------------------
 #
@@ -142,22 +169,24 @@ pandas: cpython numpy
 
 wheels: $(DIST_DIR)/.collected
 
-# Collect ONLY the wasi_wasm32-tagged wheels. Every wheel we ship carries
-# that platform tag (it's what makes pip on non-wasi hosts skip them); the
-# glob is restricted to it so a stale or mis-tagged artifact lingering in a
-# subdir's out/ (e.g. an old cp314-abi3-any intermediate) can never leak
-# into dist/ and get picked by pip on the wrong platform.
+# Collect exactly the wheels this build made — each subdir's
+# `print-wheel` (python.mk) names its wheel for a Python version — so a
+# stale wheel lingering in a subdir's out/ (an older version of the
+# package, or a Python left out of PYTHONS) never leaks into dist/.
 $(DIST_DIR)/.collected: cffi cryptography pydantic-core regex pyyaml \
                         duckdb-python numpy pandas | $(DIST_DIR)
-	cp $(CFFI_DIR)/out/*-wasi_wasm32.whl $(DIST_DIR)/
-	cp $(CRYPTOGRAPHY_DIR)/out/*-wasi_wasm32.whl $(DIST_DIR)/
-	cp $(PYDANTIC_CORE_DIR)/out/*-wasi_wasm32.whl $(DIST_DIR)/
-	cp $(REGEX_DIR)/out/*-wasi_wasm32.whl $(DIST_DIR)/
-	cp $(PYYAML_DIR)/out/*-wasi_wasm32.whl $(DIST_DIR)/
-	cp $(DUCKDB_PYTHON_DIR)/out/*-wasi_wasm32.whl $(DIST_DIR)/
-	cp $(NUMPY_DIR)/out/*-wasi_wasm32.whl $(DIST_DIR)/
-	cp $(PANDAS_DIR)/out/*-wasi_wasm32.whl $(DIST_DIR)/
-	cd $(DIST_DIR) && sha256sum *.whl > SHA256SUMS
+	rm -f $(DIST_DIR)/*.whl
+	@set -e; for d in $(PER_VERSION_DIRS); do \
+	  for v in $(PYTHONS); do \
+	    w=$$($(MAKE) -s --no-print-directory -C $$d PYTHON=$$v print-wheel); \
+	    echo "cp $$w"; cp "$$w" $(DIST_DIR)/; \
+	  done; \
+	done; \
+	w=$$($(MAKE) -s --no-print-directory -C $(CRYPTOGRAPHY_DIR) print-wheel); \
+	echo "cp $$w"; cp "$$w" $(DIST_DIR)/
+	$(CHECK_PYTHON) -I $(THIS_DIR)scripts/check-wheel-abi.py \
+	  --stable-abi $(STABLE_ABI_TOML) $(DIST_DIR)/*.whl
+	cd $(DIST_DIR) && $(SHA256SUM) *.whl > SHA256SUMS
 	@touch $@
 	@echo "✓  wheels in $(DIST_DIR)/:"
 	@ls -lh $(DIST_DIR)/*.whl | awk '{print "    "$$5"  "$$NF}'
@@ -202,7 +231,7 @@ index: $(DIST_DIR)/.collected
 	     echo '<html><head><meta name="pypi:repository-version" content="1.0"></head><body>'; \
 	     for w in $(DIST_DIR)/$${p}-*.whl; do \
 	       wn=$$(basename $$w); \
-	       sha=$$(sha256sum $$w | awk '{print $$1}'); \
+	       sha=$$($(SHA256SUM) $$w | awk '{print $$1}'); \
 	       printf '  <a href="../../%s#sha256=%s">%s</a><br>\n' \
 	              "$$wn" "$$sha" "$$wn"; \
 	     done; \
@@ -216,14 +245,9 @@ index: $(DIST_DIR)/.collected
 
 clean:
 	rm -rf $(DIST_DIR)
-	-$(MAKE) -C $(CPYTHON_DIR) clean
+	-for d in $(CPYTHON_DIR) $(PER_VERSION_DIRS); do \
+	  for v in $(PYTHON_VERSIONS); do $(MAKE) -C $$d PYTHON=$$v clean; done; \
+	done
 	-$(MAKE) -C $(LIBFFI_DIR) clean
-	-$(MAKE) -C $(CFFI_DIR) clean
 	-$(MAKE) -C $(CRYPTOGRAPHY_DIR) clean
-	-$(MAKE) -C $(PYDANTIC_CORE_DIR) clean
-	-$(MAKE) -C $(REGEX_DIR) clean
-	-$(MAKE) -C $(PYYAML_DIR) clean
 	-$(MAKE) -C $(DUCKDB_DIR) clean
-	-$(MAKE) -C $(DUCKDB_PYTHON_DIR) clean
-	-$(MAKE) -C $(NUMPY_DIR) clean
-	-$(MAKE) -C $(PANDAS_DIR) clean

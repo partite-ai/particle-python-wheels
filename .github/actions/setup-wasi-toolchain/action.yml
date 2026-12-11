@@ -3,17 +3,18 @@
 # implies the local dev container also works.
 #
 # Installs:
-#   - WASI SDK 33 to /opt/wasi-sdk (matches dev container's pin)
+#   - WASI SDK 35 to /opt/wasi-sdk (matches dev container's pin)
 #   - Rust stable with the wasm32-wasip2 target
-#   - uv (Astral's Python manager — cryptography's Makefile uses it to
-#     provision a host CPython 3.14 venv with cffi + setuptools)
+#   - uv (Astral's Python manager — the wheel Makefiles use it to make
+#     host venvs, on the native CPython ../cpython builds for each
+#     Python version in python.mk)
 #
 # Caches:
 #   - /opt/wasi-sdk        keyed on WASI_SDK_VERSION
 #   - ~/.cargo, ~/.rustup  default Rust cache
 #   - ~/.cache/particle    tarballs + cpython/aws-lc build trees
-#   - ~/cargo-target       cpython cross-build output (shared with
-#                          repo root's `make python-lib` convention)
+#   - ~/cargo-target       cpython cross-build output, one tree per
+#                          Python version (python.mk)
 
 name: setup-wasi-toolchain
 description: Install wasi-sdk + Rust wasm32-wasip2 + uv
@@ -26,7 +27,9 @@ runs:
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
       with:
         path: /opt/wasi-sdk
-        key: wasi-sdk-33-${{ runner.os }}-${{ runner.arch }}
+        # The build-output caches below carry the version too (sdk35):
+        # bump them all with it, so nothing compiled by the old SDK is reused.
+        key: wasi-sdk-35-${{ runner.os }}-${{ runner.arch }}
 
     - name: install wasi-sdk
       if: steps.cache-wasi-sdk.outputs.cache-hit != 'true'
@@ -36,19 +39,19 @@ runs:
         # sha256 of each per-arch tarball, pinned to defend against a
         # re-pushed release replacing the binary under the same tag.
         # Refresh on version bump via the release's asset metadata:
-        #   curl -fsSL https://api.github.com/repos/WebAssembly/wasi-sdk/releases/tags/wasi-sdk-33 \
+        #   curl -fsSL https://api.github.com/repos/WebAssembly/wasi-sdk/releases/tags/wasi-sdk-35 \
         #     | jq -r '.assets[] | select(.name|endswith("-linux.tar.gz")) | "\(.name) \(.digest)"'
         case "$(uname -m)" in
-          x86_64)  arch=x86_64; sha256=0ba8b5bfaeb2adf3f29bab5841d76cf5318ab8e1642ea195f88baba1abd47bce ;;
-          aarch64) arch=arm64;  sha256=4f98ee738c7abb45c81a94d1461fc53cc569d1cd01498951c8184d841a027844 ;;
+          x86_64)  arch=x86_64; sha256=92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72 ;;
+          aarch64) arch=arm64;  sha256=9f80f1cf1a9fcbcd205a9ac1f0a73b3e979b1f21a91838969429a4fd6401c76d ;;
           *) echo "unsupported arch $(uname -m)"; exit 1 ;;
         esac
         curl -fsSL -o /tmp/wasi-sdk.tar.gz \
-          "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sdk-33.0-${arch}-linux.tar.gz"
+          "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-${arch}-linux.tar.gz"
         echo "${sha256}  /tmp/wasi-sdk.tar.gz" | sha256sum -c -
         sudo mkdir -p /opt
         sudo tar -xzf /tmp/wasi-sdk.tar.gz -C /opt
-        sudo mv "/opt/wasi-sdk-33.0-${arch}-linux" /opt/wasi-sdk
+        sudo mv "/opt/wasi-sdk-35.0-${arch}-linux" /opt/wasi-sdk
         rm /tmp/wasi-sdk.tar.gz
 
     - name: export WASI_SDK_PATH
@@ -68,42 +71,22 @@ runs:
         path: |
           ~/.cargo/registry
           ~/.cargo/git
-        key: cargo-${{ runner.os }}-${{ hashFiles('cryptography/Makefile') }}
+        key: cargo-${{ runner.os }}-${{ hashFiles('cryptography/Makefile', 'pydantic-core/Makefile') }}
 
     - name: install uv
       uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
-      with:
-        # Pre-warm the 3.14 interpreter cryptography's host venv needs.
-        python-version: "3.14"
 
     # Persistent caches for the heavy sub-builds. Keys are pinned to the
     # versions/refs hard-coded in the child Makefiles so a Makefile bump
     # invalidates the relevant cache. Misses just mean a slow first run.
-    - name: cache cpython build tree
+    # One tree per Python version in python.mk: cpython-<build id>.
+    - name: cache cpython build trees
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
       with:
         path: |
           ~/.cache/particle/cpython-build
-          ~/cargo-target/cpython-0e13686da8bb881b059d35e23c32bcd2e6440099
-        key: cpython-0e13686da-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cpython/Makefile') }}
-
-    # PIC + exceptions C++ runtime (libc++/libc++abi/libunwind) that the duckdb
-    # wheel static-links — wasi-sdk ships no PIC+eh variant, so duckdb-python's
-    # Makefile builds it from LLVM source via cxx-eh-pic-runtime/build.sh (~15min
-    # + an LLVM clone). Cache the install so only build.sh changes (the recipe)
-    # or a wasi-sdk bump (the literal `33-` below) force a rebuild. The Makefile
-    # rule treats it as built when libc++abi.a is present, so a hit skips it.
-    - name: cache PIC+exceptions C++ runtime
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
-      with:
-        path: ~/cxx-eh-pic-install
-        key: cxx-eh-pic-33-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cxx-eh-pic-runtime/build.sh') }}
-
-    - name: refresh cxx-eh-pic mtimes
-      # On a cache hit the restored .a files predate the fresh checkout's
-      # build.sh; touch them so make doesn't re-trigger the 15-min build.
-      shell: bash
-      run: touch -c ~/cxx-eh-pic-install/lib/*.a 2>/dev/null || true
+          ~/cargo-target/cpython-*
+        key: cpython-sdk35-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cpython/Makefile', 'python.mk') }}
 
     # libffi-wasi writes its outputs in-tree (libffi-wasi/out/ +
     # libffi-wasi/build/). Without caching them, cffi's downstream
@@ -115,7 +98,7 @@ runs:
         path: |
           libffi-wasi/out
           libffi-wasi/build
-        key: libffi-wasi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('libffi-wasi/Makefile', 'libffi-wasi/src/*', 'libffi-wasi/include/*', 'libffi-wasi/patches/*') }}
+        key: libffi-wasi-sdk35-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('libffi-wasi/Makefile', 'libffi-wasi/src/*', 'libffi-wasi/include/*', 'libffi-wasi/patches/*') }}
 
     # Cache the full cryptography build tree. The cargo target dir
     # inside (build/src/cryptography-*/src/rust/target) is explicitly
@@ -126,13 +109,13 @@ runs:
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
       with:
         path: ~/.cache/particle/wheels-cryptography
-        key: cryptography-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cryptography/Makefile', 'cryptography/patches-aws-lc/*', 'cryptography/patches-cryptography/*') }}
+        key: cryptography-sdk35-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('python.mk', 'cryptography/Makefile', 'cryptography/patches-aws-lc/*', 'cryptography/patches-cryptography/*') }}
 
     - name: cache cffi build tree
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
       with:
         path: ~/.cache/particle/wheels-cffi
-        key: cffi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cffi/Makefile', 'cffi/patches-cffi/*') }}
+        key: cffi-sdk35-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('python.mk', 'cffi/Makefile', 'cffi/patches-cffi/*') }}
 
     # Cache the full pydantic-core build tree. Cargo target dir is
     # wiped post-restore (see step below), same rationale as
@@ -141,7 +124,7 @@ runs:
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
       with:
         path: ~/.cache/particle/wheels-pydantic-core
-        key: pydantic-core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pydantic-core/Makefile') }}
+        key: pydantic-core-sdk35-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('python.mk', 'pydantic-core/Makefile') }}
 
     # After all caches restore: wipe the cargo target dirs that lived
     # inside the wheel build trees. Cargo target dirs don't round-trip
@@ -155,16 +138,16 @@ runs:
       run: |
         set -eux
         rm -rf ~/.cache/particle/wheels-cryptography/build/src/cryptography-*/src/rust/target || true
-        rm -rf ~/.cache/particle/wheels-pydantic-core/build/src/pydantic_core-*/target || true
+        rm -rf ~/.cache/particle/wheels-pydantic-core/py*/build/src/pydantic_core-*/target || true
 
     - name: cache regex build tree
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
       with:
         path: ~/.cache/particle/wheels-regex
-        key: regex-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('regex/Makefile') }}
+        key: regex-sdk35-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('python.mk', 'regex/Makefile') }}
 
     - name: cache pyyaml build tree
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
       with:
         path: ~/.cache/particle/wheels-pyyaml
-        key: pyyaml-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pyyaml/Makefile') }}
+        key: pyyaml-sdk35-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('python.mk', 'pyyaml/Makefile') }}

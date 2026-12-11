@@ -90,13 +90,16 @@ JOBS     ?= $(shell echo $$(( $(NPROC) < $(MEM_JOBS) ? $(NPROC) : $(MEM_JOBS) ))
 # ---- paths ---------------------------------------------------------------
 
 WASI_SDK_PATH ?= /opt/wasi-sdk
+# Build tree named by the wasi-sdk major version (as ../python.mk does).
+WASI_SDK_VERSION := $(firstword $(subst ., ,$(firstword $(shell cat $(WASI_SDK_PATH)/VERSION 2>/dev/null))))
+SDK_ID           := sdk$(WASI_SDK_VERSION)
 WASI_SYSROOT  := $(WASI_SDK_PATH)/share/wasi-sysroot
 
 # Heavy build trees live under $HOME (not the workspace) — virtiofs in
 # the dev container blocks utime(), and DuckDB's CMake-driven build
 # touches a lot of timestamps. .cache/ stays in-tree (just the tarball)
 # so a `make clean` doesn't re-download.
-WORKDIR       ?= $(HOME)/.cache/particle/wheels-duckdb
+WORKDIR       ?= $(HOME)/.cache/particle/wheels-duckdb/$(SDK_ID)
 TOOLCHAIN_DIR := $(WORKDIR)/toolchain
 BUILD_DIR     := $(WORKDIR)/build
 CACHE_DIR     := $(THIS_DIR).cache

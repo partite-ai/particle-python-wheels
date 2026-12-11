@@ -1,19 +1,22 @@
-# wheels/cryptography — pyca/cryptography 48.0.0 → wasm32-wasip2 wheel.
+# wheels/cryptography — pyca/cryptography → wasm32-wasip2 wheel.
 #
 # Self-contained: every input lives under THIS_DIR (tarballs, source
 # trees, toolchain binaries, build artifacts, the final wheel). The
-# only outside input is the wasm32-wasip2 CPython 3.14 the repo root
-# builds at $(CPYTHON_WASI_DIR) below; replace that with a downloadable
-# tarball when moving this folder to its own repo.
+# only outside input is the wasm32-wasip2 CPython ../cpython builds.
+#
+# Built once, tagged cp314-abi3: cryptography enables PyO3's abi3
+# feature, so its module uses only CPython's stable ABI and loads on
+# every Python from the one it's built against (the oldest in
+# ../python.mk, ABI3_PYTHON) on.
 #
 #   make toolchain   bootstrap maturin + cmake into .toolchain/
 #   make aws-lc      cross-build AWS-LC static libs for wasm32-wasip2
-#   make wheel       build cryptography-48.0.0-*.whl
+#   make wheel       build cryptography-$(CRYPTOGRAPHY_VERSION)-*.whl
 #   make all         toolchain → aws-lc → wheel
 #   make clean       wipe .build/ and .toolchain/ (keeps .cache/)
 #
-# CPython prerequisite: this build links against
-# ../cpython/builddir/wasi/libpython3.14.so and reads its headers.
+# CPython prerequisite: this build links against the wasm libpython
+# ($(CPYTHON_LIB)) and reads its headers.
 # Sibling `../cpython` builds them; the wheel target depends on a
 # `cpython` phony that recursively invokes `make -C ../cpython`.
 
@@ -51,22 +54,18 @@ WASI_SYSROOT_SHARED := $(WASI_SYSROOT)/lib/wasm32-wasip2
 
 # The wasm CPython we cross-build against. Produced by sibling
 # ../cpython — see the `cpython` phony below for the recursive
-# `make -C ../cpython` that builds it on demand. The output path is
-# the shared $(HOME)/cargo-target/cpython-$REV/... convention; if
-# the repo root's `make python-lib` has already populated it,
-# nothing extra runs.
+# `make -C ../cpython` that builds it on demand, under
+# $(HOME)/cargo-target/ (paths in ../python.mk).
 CPYTHON_DIR       := $(THIS_DIR)../cpython
-CPYTHON_REV       := 0e13686da8bb881b059d35e23c32bcd2e6440099
-CPYTHON_WASI_DIR  := $(HOME)/cargo-target/cpython-$(CPYTHON_REV)/cpython/builddir/wasi
-CPYTHON_INCLUDE   := $(CPYTHON_WASI_DIR)/install/include/python3.14
-CPYTHON_LIB       := $(CPYTHON_WASI_DIR)/libpython3.14.so
+ABI3_WHEEL        := 1
+include $(THIS_DIR)../python.mk
 
 # The build + toolchain trees include tarball extracts and symlinks
 # that `tar` populates with utime() calls. virtiofs (this dev
 # container's workspace mount) blocks utime, so those dirs live under
 # $HOME. Cache (curl downloads) and out (the final wheel) stay
 # in-workspace where the user can see them.
-WORKDIR       ?= $(HOME)/.cache/particle/wheels-cryptography
+WORKDIR       ?= $(HOME)/.cache/particle/wheels-cryptography/$(SDK_ID)
 TOOLCHAIN_DIR := $(WORKDIR)/toolchain
 BUILD_DIR     := $(WORKDIR)/build
 CACHE_DIR     := $(THIS_DIR).cache
@@ -80,7 +79,7 @@ MATURIN       := $(TOOLCHAIN_BIN)/maturin
 CMAKE         := $(TOOLCHAIN_BIN)/cmake
 BINDGEN       := $(TOOLCHAIN_BIN)/bindgen
 
-# Host CPython 3.14 (uv-managed) plus cffi + setuptools — needed to run
+# Host venv (on BUILD_PYTHON, ../python.mk) plus cffi + setuptools — needed to run
 # cryptography-cffi's build.rs (it invokes _cffi_src/build_openssl.py
 # to generate the cffi shim's C source). Different from the wasm
 # CPython we cross-compile *against* — that lives at CPYTHON_WASI_DIR.
@@ -101,10 +100,10 @@ AWS_LC_PREFIX    := $(BUILD_DIR)/aws-lc-install
 AWS_LC_LIBCRYPTO := $(AWS_LC_PREFIX)/lib/libcrypto.a
 AWS_LC_LIBSSL    := $(AWS_LC_PREFIX)/lib/libssl.a
 
-# Final output. Maturin's own filename is cp314-abi3-any; we retag it
+# Final output. Maturin's own filename is cp3XX-abi3-any; we retag it
 # to wasi_wasm32 after the build (see the recipe for $(WHEEL_OUT)) so
 # pip on a non-wasi host correctly ignores this wheel as incompatible.
-WHEEL_OUT := $(OUT_DIR)/cryptography-$(CRYPTOGRAPHY_VERSION)-cp314-abi3-wasi_wasm32.whl
+WHEEL_OUT := $(OUT_DIR)/cryptography-$(CRYPTOGRAPHY_VERSION)-$(PY_TAG)-abi3-wasi_wasm32.whl
 
 # Detect host arch for the cmake tarball — kitware ships per-arch.
 HOST_ARCH := $(shell uname -m)
@@ -130,7 +129,7 @@ check-host-deps:
 	@command -v cargo >/dev/null || { echo "ERROR: cargo not on PATH"; exit 1; }
 	@command -v curl  >/dev/null || { echo "ERROR: curl not on PATH";  exit 1; }
 	@command -v tar   >/dev/null || { echo "ERROR: tar not on PATH";   exit 1; }
-	@command -v uv    >/dev/null || { echo "ERROR: uv not on PATH (needed for the host CPython 3.14 that drives cryptography's cffi codegen)"; exit 1; }
+	@command -v uv    >/dev/null || { echo "ERROR: uv not on PATH (needed for the host venv that drives cryptography's cffi codegen)"; exit 1; }
 	@test -d $(WASI_SDK_PATH)    || { echo "ERROR: WASI_SDK_PATH=$(WASI_SDK_PATH) missing"; exit 1; }
 
 # CPython is built by ../cpython on demand. Phony so each invocation
@@ -139,7 +138,7 @@ check-host-deps:
 # $(CPYTHON_INCLUDE), subsequent ones are near-instant.
 .PHONY: cpython
 cpython:
-	$(MAKE) -C $(CPYTHON_DIR)
+	$(MAKE) -C $(CPYTHON_DIR) PYTHON=$(PYTHON)
 
 # =============================================================================
 # Stage 1: toolchain bootstrap
@@ -151,9 +150,9 @@ toolchain: $(MATURIN) $(CMAKE) $(BINDGEN) $(HOST_PYTHON)
 # _cffi_src/build_openssl.py via `python3`, which needs cffi +
 # setuptools. uv ships a managed Python on this box; we put a venv on
 # top with just those two packages.
-$(HOST_PYTHON): | check-host-deps
+$(HOST_PYTHON): | check-host-deps cpython
 	@mkdir -p $(TOOLCHAIN_DIR)
-	uv venv --python 3.14 $(HOST_PYVENV)
+	uv venv --python $(BUILD_PYTHON) $(HOST_PYVENV)
 	uv pip install --python $(HOST_PYTHON) cffi setuptools wheel
 
 # Pin maturin via `cargo install --root` — installs into our own
@@ -244,7 +243,13 @@ $(AWS_LC_LIBCRYPTO): | $(AWS_LC_SRC)/CMakeLists.txt $(CMAKE)
 # Stage 3: cryptography wheel
 # =============================================================================
 
-PYO3_CONFIG_FILE_ABS := $(THIS_DIR)pyo3-wasm-cpython314.txt
+# PyO3 cross-config, generated (pyo3-config, ../python.mk). abi3=false
+# there describes the interpreter; the crate's own abi3 feature still
+# limits the module to the stable ABI.
+PYO3_CONFIG_FILE_ABS := $(BUILD_DIR)/pyo3-wasm-cpython$(PY_NODOT).txt
+
+$(PYO3_CONFIG_FILE_ABS): $(THIS_DIR)../python.mk
+	$(call pyo3-config,$@)
 
 # ---- debug symbols (DEBUG=1) --------------------------------------------
 # `make DEBUG=1` builds the wheel with DWARF (-C debuginfo=2 for the Rust
@@ -312,12 +317,12 @@ $(WHEEL_OUT): $(BUILD_DIR)/.patched $(AWS_LC_LIBCRYPTO) $(MATURIN) $(BINDGEN) $(
 	  CARGO_TARGET_WASM32_WASIP2_LINKER=$(WASI_SDK_PATH)/bin/clang \
 	  $(MATURIN) build --release --target wasm32-wasip2 \
 	    --out $(OUT_DIR)
-	@# Maturin tags its output cp314-abi3-any; the wasi-cross build is
+	@# Maturin tags its output cp3XX-abi3-any; the wasi-cross build is
 	@# only loadable inside a wasm32-wasip2 CPython, so retag to
-	@# cp314-abi3-wasi_wasm32 — pip then correctly ignores it on
+	@# cp3XX-abi3-wasi_wasm32 — pip then correctly ignores it on
 	@# non-wasi hosts. `wheel tags --remove` drops the original.
 	$(HOST_PYTHON) -m wheel tags --remove --platform-tag wasi_wasm32 \
-	  $(OUT_DIR)/cryptography-$(CRYPTOGRAPHY_VERSION)-cp314-abi3-any.whl
+	  $(OUT_DIR)/cryptography-$(CRYPTOGRAPHY_VERSION)-$(PY_TAG)-abi3-any.whl
 	@printf '✓  wheel: '; ls -lh $@ | awk '{print $$5"  "$$NF}'
 
 # =============================================================================

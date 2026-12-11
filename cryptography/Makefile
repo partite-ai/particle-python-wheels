@@ -220,6 +220,10 @@ $(AWS_LC_SRC)/CMakeLists.txt: $(AWS_LC_TARBALL) $(wildcard $(THIS_DIR)patches-aw
 # find_package / try_compile work cross-compiled. The DISABLE_* flags
 # below skip subprojects that need a host Perl/Go (which we have
 # neither in the sandbox nor want as dependencies).
+# AWS-LC builds with -Werror, and wasi-sdk 35's clang (LLVM 23) warns
+# -Wunused-but-set-global on some of its globals (crypto/ube); a
+# -Wno-error=... wins over -Werror whatever the order, so it stays a
+# warning.
 # Order-only prereqs: when libcrypto.a is restored from cache we don't
 # need to re-extract AWS-LC sources or re-run CMake.
 $(AWS_LC_LIBCRYPTO): | $(AWS_LC_SRC)/CMakeLists.txt $(CMAKE)
@@ -234,7 +238,7 @@ $(AWS_LC_LIBCRYPTO): | $(AWS_LC_SRC)/CMakeLists.txt $(CMAKE)
 	    -DDISABLE_PERL=ON \
 	    -DDISABLE_GO=ON \
 	    -DOPENSSL_NO_ASM=ON \
-	    -DCMAKE_C_FLAGS='-fPIC -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_GETPID -D_WASI_EMULATED_PROCESS_CLOCKS -DOPENSSL_NO_TTY'
+	    -DCMAKE_C_FLAGS='-fPIC -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_GETPID -D_WASI_EMULATED_PROCESS_CLOCKS -DOPENSSL_NO_TTY -Wno-error=unused-but-set-global'
 	$(CMAKE) --build $(AWS_LC_BUILD) --parallel
 	$(CMAKE) --install $(AWS_LC_BUILD)
 	@printf '✓  aws-lc: '; ls -lh $@ | awk '{print $$5"  "$$NF}'

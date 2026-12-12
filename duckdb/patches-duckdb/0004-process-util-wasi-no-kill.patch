@@ -1,0 +1,13 @@
+--- a/src/common/process_util.cpp
++++ b/src/common/process_util.cpp
+@@ -59,6 +59,10 @@
+ 	auto running = GetExitCodeProcess(process, &exit_code) && exit_code == STILL_ACTIVE;
+ 	CloseHandle(process);
+ 	return running;
++#elif defined(__wasi__)
++	// wasi has no kill() and no other processes: a wasi DuckDB is the only
++	// one, so only its own pid is running.
++	return pid == CurrentProcessId();
+ #else
+ 	// EPERM means it exists and belongs to somebody else
+ 	return kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;

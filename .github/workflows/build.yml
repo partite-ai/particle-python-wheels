@@ -14,6 +14,12 @@ on:
 
 # Cancel an in-flight build if a new commit lands on the same ref —
 # the cross-build takes ~20 min, no point finishing a stale one.
+# The build runs third-party code (cargo crates, pip packages, upstream
+# tarballs) and, on pull requests, the PR's own code: give its token
+# read access only.
+permissions:
+  contents: read
+
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
@@ -23,6 +29,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          # Don't leave the token in .git/config for the build to read.
+          persist-credentials: false
 
       # Reusable setup — kept identical to release.yml so a green CI
       # build implies the release path will also work.

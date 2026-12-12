@@ -34,18 +34,24 @@
 #     uses ioctl(TIOCGWINSZ); wasi-libc's <sys/ioctl.h> has neither
 #     struct winsize nor TIOCGWINSZ. Return a fixed 80 cols on __wasi__.
 #
-#   0002-local-file-system-wasi-no-fcntl-locks.patch — the open() path's
-#     advisory file-locking block uses fcntl(F_SETLK/F_GETLK) with
+#   0002-local-file-system-wasi-no-fcntl-locks.patch — the advisory
+#     file lock (TryAcquireFileLock) uses fcntl(F_SETLK/F_GETLK) with
 #     F_RDLCK/F_WRLCK, none of which wasi-libc defines. A wasi embedding
-#     is single-process, so the lock is a no-op; guard the block out
-#     under __wasi__.
+#     is single-process, so the lock is a no-op under __wasi__.
 #
-# NOTE for future version bumps: v1.5.3's storage layer only has the
-# pread/pwrite path (LocalFileSystem). The MMAP-backed storage path
-# (DatabaseHandle::OpenMemoryMap) landed on main *after* v1.5.3. When
-# bumping to a release that ships it, add a patch that early-throws on
-# __wasi__ — wasi-libc's mmap is a malloc+pread stub with no MAP_SHARED
-# writeback, so the MMAP io_mode would silently lose writes.
+#   0003-task-scheduler-wasi-cpuid.patch — no CPU-count probing on wasi.
+#
+#   0004-process-util-wasi-no-kill.patch — ProcessIsRunning uses kill(pid,
+#     0), which wasi lacks; on wasi only our own pid is running.
+#
+#   0005-file-system-wasi-no-rlimit.patch — GetFileDescriptorLimit uses
+#     getrlimit(RLIMIT_NOFILE), which wasi lacks: no limit, as emscripten.
+#
+#   0006-storage-wasi-no-mmap-io-mode.patch — the MMAP storage io_mode
+#     (opt-in, DatabaseHandle::OpenMemoryMap) would write through wasi-libc's
+#     mmap emulation, which never writes a shared mapping back to its file,
+#     so it would lose writes. Fall back to BUFFERED_IO, as DuckDB itself
+#     does for encrypted databases.
 #
 # Usage:
 #   make toolchain     bootstrap cmake into .toolchain/
@@ -57,9 +63,8 @@ THIS_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 # ---- versions / sources --------------------------------------------------
 
-# Pin to v1.5.3 — same DuckDB release duckdb-wasm currently bundles, so
-# we inherit their de-facto "this compiles to wasm" validation.
-DUCKDB_VERSION     := 1.5.3
+# Keep equal to ../duckdb-python's DUCKDB_VERSION (it reuses these patches).
+DUCKDB_VERSION     := 2.0.1
 DUCKDB_TARBALL_URL := https://github.com/duckdb/duckdb/archive/refs/tags/v$(DUCKDB_VERSION).tar.gz
 
 CMAKE_VERSION := 3.30.5
@@ -90,13 +95,16 @@ JOBS     ?= $(shell echo $$(( $(NPROC) < $(MEM_JOBS) ? $(NPROC) : $(MEM_JOBS) ))
 # ---- paths ---------------------------------------------------------------
 
 WASI_SDK_PATH ?= /opt/wasi-sdk
+# Build tree named by the wasi-sdk major version (as ../python.mk does).
+WASI_SDK_VERSION := $(firstword $(subst ., ,$(firstword $(shell cat $(WASI_SDK_PATH)/VERSION 2>/dev/null))))
+SDK_ID           := sdk$(WASI_SDK_VERSION)
 WASI_SYSROOT  := $(WASI_SDK_PATH)/share/wasi-sysroot
 
 # Heavy build trees live under $HOME (not the workspace) — virtiofs in
 # the dev container blocks utime(), and DuckDB's CMake-driven build
 # touches a lot of timestamps. .cache/ stays in-tree (just the tarball)
 # so a `make clean` doesn't re-download.
-WORKDIR       ?= $(HOME)/.cache/particle/wheels-duckdb
+WORKDIR       ?= $(HOME)/.cache/particle/wheels-duckdb/$(SDK_ID)
 TOOLCHAIN_DIR := $(WORKDIR)/toolchain
 BUILD_DIR     := $(WORKDIR)/build
 CACHE_DIR     := $(THIS_DIR).cache
@@ -154,6 +162,7 @@ WASI_EMULATED_LIBS := -lwasi-emulated-signal \
 DUCKDB_EXTRA_CFLAGS := -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
                        -DDUCKDB_WASM=1 \
                        -DFSST_MUST_ALIGN \
+                       -include $(THIS_DIR)../wasi-compat/wasi-sdk-35.h \
                        $(WASI_EMULATED_DEFS) \
                        -fPIC -O2
 

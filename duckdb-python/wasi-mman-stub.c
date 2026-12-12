@@ -13,6 +13,10 @@
 //    destructors; absent from wasi-libc. wasip2 is single-threaded, so a
 //    thread_local's lifetime == the program's: forward to __cxa_atexit (which
 //    the embedding provides) so destructors still run at teardown.
+//  * pthread_atfork — duckdb-python 2.0's arrow scan registers a handler to
+//    reset state in a forked child. wasi-libc has no fork and, built without
+//    threads, no pthread_atfork either: a handler that can never run is
+//    correctly registered by doing nothing.
 
 #include <stddef.h>
 
@@ -44,4 +48,11 @@ extern int __cxa_atexit(void (*func)(void *), void *arg, void *dso);
 
 int __cxa_thread_atexit_impl(void (*func)(void *), void *obj, void *dso) {
 	return __cxa_atexit(func, obj, dso);
+}
+
+int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(void)) {
+	(void)prepare;
+	(void)parent;
+	(void)child;
+	return 0;
 }

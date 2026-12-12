@@ -1,7 +1,7 @@
-# pandas/Makefile — pandas 3.0.3 wheel for wasm32-wasip2.
+# pandas/Makefile — pandas wheel for wasm32-wasip2.
 #
 # Produces:
-#   out/pandas-3.0.3-cp314-cp314-wasi_wasm32.whl
+#   out/pandas-$(PANDAS_VERSION)-cp3XX-cp3XX-wasi_wasm32.whl
 #
 # pandas 3.0 is meson-python (like NumPy 2.x), so this reuses the same
 # wasm cross machinery as ../numpy almost verbatim: a meson cross-file,
@@ -14,13 +14,17 @@
 # C API (Cython `cimport numpy` + numpy/arrayobject.h). So unlike duckdb
 # (where numpy is runtime-optional), pandas NEEDS numpy headers at BUILD
 # time. pandas' meson runs `import numpy; numpy.get_include()` on the
-# build python, so we install a HOST numpy==2.4.6 into the toolchain venv
-# purely to provide its (arch-independent, wasm-aware) headers + .pxd
-# files. NumPy 2.4's npy_cpu.h already recognizes __EMSCRIPTEN__/__wasm__
-# (NPY_CPU_WASM), so no numpy-header patching is needed (dicej's old
-# numpy<2 recipe had to patch npy_cpu.h / npy_interrupt.h — obsolete here).
+# build python, so we install a HOST numpy==$(NUMPY_HOST_VERSION) into the toolchain venv
+# for that and for its .pxd files. Its C headers are NOT arch-independent:
+# _numpyconfig.h records the host's type sizes (NPY_SIZEOF_LONG 8 on a
+# 64-bit host; 4 on wasm32), and pandas compiled against them reads every
+# npy_int64 as a 4-byte long and fails at import ("Buffer dtype
+# mismatch, expected 'const int64_t' but got 'long long'"). So the host
+# numpy's include directory is replaced with the wasm numpy wheel's
+# (../numpy), the one pandas runs against.
 #
-# Tagged cp314-cp314 (Cython extensions use CPython internals; per-minor).
+# Tagged cp3XX-cp3XX (Cython extensions use CPython internals; per-minor),
+# so it's built once per Python version (../python.mk; PYTHON=3.14 for 3.14).
 #
 #   make toolchain   host venv (meson/cython/numpy/versioneer/...)
 #   make configure   meson setup only (cheap; validates the cross-file)
@@ -28,31 +32,30 @@
 #   make all         toolchain → wheel
 #   make clean       wipe $(WORKDIR) + out/ (keeps .cache/)
 #
-# Prerequisites: the wasm CPython 3.14 from ../cpython, and the wasi NumPy
-# wheel is the conceptual prerequisite (pandas is useless without a numpy
-# to import at runtime) though the BUILD only needs host numpy's headers.
+# Prerequisites: the wasm CPython from ../cpython, and the wasm NumPy
+# wheel from ../numpy (built here if missing), for its headers.
 
 THIS_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 # ---- versions / sources --------------------------------------------------
 
-PANDAS_VERSION := 3.0.3
-PANDAS_SDIST_URL := https://files.pythonhosted.org/packages/f8/87/4341c6252d1c47b08768c3d25ac487362bf403f0313ddae4a2a26c9b1b4c/pandas-$(PANDAS_VERSION).tar.gz
+PANDAS_VERSION := 3.1.2
+PANDAS_SDIST_URL := https://files.pythonhosted.org/packages/source/p/pandas/pandas-$(PANDAS_VERSION).tar.gz
 
-# Host build tooling. pandas pyproject: meson-python>=0.17.1,<1,
-# meson>=1.2.1,<2, Cython>3.1.0,<4, numpy>=2.0.0, versioneer[toml].
-# NumPy pinned to 2.4.6 so the build-time headers match the wasi numpy
-# wheel we ship from ../numpy.
-MESON_PYTHON_VERSION := 0.18.0
-MESON_VERSION        := 1.9.0
-CYTHON_VERSION       := 3.1.4
+# Host build tooling. pandas pyproject: meson-python>=0.19.0,<1,
+# meson>=1.2.3,<2, Cython>3.1.0,<4, numpy>=2.0.0,!=2.5.0, versioneer[toml].
+# NumPy pinned to the ../numpy version so the build-time headers match
+# the wasi numpy wheel we ship.
+MESON_PYTHON_VERSION := 0.22.1
+MESON_VERSION        := 1.12.1
+CYTHON_VERSION       := 3.3.2
 NINJA_VERSION        := 1.11.1.1
 BUILD_VERSION        := 1.2.2
-NUMPY_HOST_VERSION   := 2.4.6
+NUMPY_HOST_VERSION   := 2.5.5
 
 # ---- build parallelism (see ../duckdb/Makefile for the full rationale) ---
-NPROC    := $(shell nproc 2>/dev/null || echo 2)
-MEM_GB   := $(shell awk '/MemTotal/ {printf "%d", $$2/1024/1024}' /proc/meminfo 2>/dev/null || echo 2)
+NPROC    := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+MEM_GB   := $(shell awk '/MemTotal/ {printf "%d", $$2/1024/1024}' /proc/meminfo 2>/dev/null || sysctl -n hw.memsize 2>/dev/null | awk '{printf "%d", $$1/1024/1024/1024}' || echo 2)
 MEM_JOBS := $(shell echo $$(( $(MEM_GB) / 2 )) )
 MEM_JOBS := $(shell echo $$(( $(MEM_JOBS) < 1 ? 1 : $(MEM_JOBS) )) )
 JOBS     ?= $(shell echo $$(( $(NPROC) < $(MEM_JOBS) ? $(NPROC) : $(MEM_JOBS) )) )
@@ -64,13 +67,9 @@ WASI_SYSROOT        := $(WASI_SDK_PATH)/share/wasi-sysroot
 WASI_SYSROOT_SHARED := $(WASI_SYSROOT)/lib/wasm32-wasip2
 
 CPYTHON_DIR      := $(THIS_DIR)../cpython
-CPYTHON_REV      := 0e13686da8bb881b059d35e23c32bcd2e6440099
-CPYTHON_WASI_DIR := $(HOME)/cargo-target/cpython-$(CPYTHON_REV)/cpython/builddir/wasi
-CPYTHON_INCLUDE  := $(CPYTHON_WASI_DIR)/install/include/python3.14
-CPYTHON_SYSCONFIG_DIR  := $(CPYTHON_WASI_DIR)/install/lib/python3.14
-CPYTHON_SYSCONFIG_NAME := _sysconfigdata__wasi_wasm32-wasi
+include $(THIS_DIR)../python.mk
 
-WORKDIR       ?= $(HOME)/.cache/particle/wheels-pandas
+WORKDIR       ?= $(HOME)/.cache/particle/wheels-pandas/py$(PYTHON)-$(SDK_ID)
 TOOLCHAIN_DIR := $(WORKDIR)/toolchain
 BUILD_DIR     := $(WORKDIR)/build
 CACHE_DIR     := $(THIS_DIR).cache
@@ -90,7 +89,7 @@ PANDAS_PATCHES := $(wildcard $(THIS_DIR)patches-pandas/*.patch)
 CC_WRAP  := $(BUILD_DIR)/wasi-cc
 CXX_WRAP := $(BUILD_DIR)/wasi-cxx
 
-WHEEL := $(OUT_DIR)/pandas-$(PANDAS_VERSION)-cp314-cp314-wasi_wasm32.whl
+WHEEL := $(OUT_DIR)/pandas-$(PANDAS_VERSION)-$(WHEEL_TAG).whl
 
 # ---- debug symbols (DEBUG=1) --------------------------------------------
 # `make DEBUG=1` adds DWARF (-g) to the meson compile without lowering
@@ -127,6 +126,18 @@ PANDAS_C_ARGS := '--target=wasm32-wasip2', '-msimd128', '-D__EMSCRIPTEN__=1', '-
 # executables). -fuse-ld=lld → wasm-ld (core modules; meson can classify it).
 PANDAS_LINK_ARGS := '--target=wasm32-wasip2', '-fuse-ld=lld', '-Wl,--unresolved-symbols=import-dynamic', '-Wl,--allow-undefined'
 
+# C++: wasm exception handling (-fwasm-exceptions; the standard proposal,
+# not LLVM's legacy encoding), linked against the C++ runtime the particle
+# Python runtime provides: wasi-sdk's exceptions build of libc++,
+# libc++abi and libunwind, as shared libraries (eh/). A C++ exception then
+# propagates and is caught as C++ intends, across modules too, since every
+# module shares the runtime's one exception tag. -nostdlib++ and the
+# explicit -l: names keep the driver from picking the static archives or
+# the no-exceptions runtime. libunwind is named because the exception tag
+# and landing-pad context live there, and the driver doesn't link it.
+PANDAS_CPP_ARGS := $(PANDAS_C_ARGS), '-fwasm-exceptions', '-mllvm', '-wasm-use-legacy-eh=false'
+PANDAS_CPP_LINK_ARGS := $(PANDAS_LINK_ARGS), '-fwasm-exceptions', '-nostdlib++', '-L$(WASI_SYSROOT_SHARED)/eh', '-l:libc++.so', '-l:libc++abi.so', '-l:libunwind.so'
+
 # ---- phony entry points --------------------------------------------------
 
 .PHONY: all toolchain configure wheel clean cpython check-host-deps
@@ -141,7 +152,7 @@ check-host-deps:
 	@test -d $(WASI_SDK_PATH) || { echo "ERROR: WASI_SDK_PATH=$(WASI_SDK_PATH) missing"; exit 1; }
 
 cpython:
-	$(MAKE) -C $(CPYTHON_DIR)
+	$(MAKE) -C $(CPYTHON_DIR) PYTHON=$(PYTHON)
 
 # =============================================================================
 # Stage 1: host toolchain venv
@@ -149,9 +160,9 @@ cpython:
 
 toolchain: $(HOST_PYTHON)
 
-$(HOST_PYTHON): | check-host-deps
+$(HOST_PYTHON): | check-host-deps cpython
 	@mkdir -p $(TOOLCHAIN_DIR)
-	uv venv --python 3.14 $(HOST_PYVENV)
+	uv venv --python $(BUILD_PYTHON) $(HOST_PYVENV)
 	uv pip install --python $(HOST_PYTHON) \
 	  'meson-python==$(MESON_PYTHON_VERSION)' \
 	  'meson==$(MESON_VERSION)' \
@@ -182,7 +193,7 @@ $(PANDAS_SRC)/pyproject.toml: $(PANDAS_TARBALL)
 	tar -xzf $(PANDAS_TARBALL) -C $(BUILD_DIR)/src
 	touch $@
 
-# patches-pandas/ is empty for now (none needed at 3.0.3). Sentinel keeps
+# patches-pandas/ is empty for now (none needed at 3.1.2). Sentinel keeps
 # the mechanism ready for any wasi porting patch a future bump needs.
 $(BUILD_DIR)/.patched: $(PANDAS_SRC)/pyproject.toml $(PANDAS_PATCHES)
 	@for p in $(PANDAS_PATCHES); do \
@@ -191,8 +202,25 @@ $(BUILD_DIR)/.patched: $(PANDAS_SRC)/pyproject.toml $(PANDAS_PATCHES)
 	done
 	touch $@
 
+# The wasm numpy's C headers, in place of the host numpy's (see the top).
+NUMPY_WHEEL         := $(THIS_DIR)../numpy/out/numpy-$(NUMPY_HOST_VERSION)-$(WHEEL_TAG).whl
+NUMPY_WASM_HEADERS  := $(TOOLCHAIN_DIR)/.numpy-wasm-headers
+
+$(NUMPY_WHEEL):
+	$(MAKE) -C $(THIS_DIR)../numpy PYTHON=$(PYTHON)
+
+$(NUMPY_WASM_HEADERS): $(HOST_PYTHON) $(NUMPY_WHEEL)
+	inc=$$($(HOST_PYTHON) -c 'import numpy; print(numpy.get_include())') && \
+	  rm -rf "$$inc" $(TOOLCHAIN_DIR)/numpy-wasm && \
+	  mkdir -p $(TOOLCHAIN_DIR)/numpy-wasm && \
+	  unzip -q $(NUMPY_WHEEL) 'numpy/_core/include/*' -d $(TOOLCHAIN_DIR)/numpy-wasm && \
+	  mv $(TOOLCHAIN_DIR)/numpy-wasm/numpy/_core/include "$$inc" && \
+	  rm -rf $(TOOLCHAIN_DIR)/numpy-wasm && \
+	  grep -q 'NPY_SIZEOF_LONG 4' "$$inc/numpy/_numpyconfig.h"
+	touch $@
+
 # Meson cross-file (+ clang wrappers). Identical shape to ../numpy.
-$(CROSSFILE): $(HOST_PYTHON) $(BUILD_MODE_STAMP) | $(BUILD_DIR)/.patched
+$(CROSSFILE): $(HOST_PYTHON) $(NUMPY_WASM_HEADERS) $(BUILD_MODE_STAMP) $(THIS_DIR)Makefile $(THIS_DIR)../python.mk | $(BUILD_DIR)/.patched
 	@mkdir -p $(BUILD_DIR)
 	@printf '%s\n' \
 	  '#!/usr/bin/env bash' \
@@ -227,9 +255,9 @@ $(CROSSFILE): $(HOST_PYTHON) $(BUILD_MODE_STAMP) | $(BUILD_DIR)/.patched
 	  '' \
 	  '[built-in options]' \
 	  "c_args = [$(PANDAS_C_ARGS)]" \
-	  "cpp_args = [$(PANDAS_C_ARGS)]" \
+	  "cpp_args = [$(PANDAS_CPP_ARGS)]" \
 	  "c_link_args = [$(PANDAS_LINK_ARGS)]" \
-	  "cpp_link_args = [$(PANDAS_LINK_ARGS)]" \
+	  "cpp_link_args = [$(PANDAS_CPP_LINK_ARGS)]" \
 	  > $(CROSSFILE)
 	@echo "✓  cross-file: $(CROSSFILE)"
 
@@ -278,8 +306,8 @@ $(WHEEL): $(CROSSFILE) | cpython
 	    .
 	@# meson-python tags with the host platform; retag to wasi_wasm32.
 	$(HOST_PYTHON) -m wheel tags --platform-tag wasi_wasm32 --remove \
-	  $(BUILD_DIR)/dist/pandas-$(PANDAS_VERSION)-cp314-cp314-*.whl
-	cp $(BUILD_DIR)/dist/pandas-$(PANDAS_VERSION)-cp314-cp314-wasi_wasm32.whl $(WHEEL)
+	  $(BUILD_DIR)/dist/pandas-$(PANDAS_VERSION)-$(PY_TAG)-$(PY_TAG)-*.whl
+	cp $(BUILD_DIR)/dist/pandas-$(PANDAS_VERSION)-$(WHEEL_TAG).whl $(WHEEL)
 	@printf '✓  pandas wheel: '; ls -lh $(WHEEL) | awk '{print $$5"  "$$NF}'
 
 # =============================================================================

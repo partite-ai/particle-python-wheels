@@ -21,7 +21,7 @@
 // httpfs for wasi with this as its transport). Built + structurally
 // validated; not yet runtime-tested in a wasi:http-providing host.
 
-#include "httpfs_client.hpp" // httpfs: HTTPFSUtil, HTTPFSParams (+ core http_util.hpp)
+#include "http/httpfs_client.hpp" // httpfs: HTTPFSUtil, HTTPFSParams (+ core http_util.hpp)
 
 extern "C" {
 #include "http_client.h" // wit-bindgen output (vendored)
@@ -234,6 +234,9 @@ public:
 	}
 	unique_ptr<HTTPResponse> Delete(DeleteRequestInfo &info) override {
 		return Request(WASI_HTTP_TYPES_METHOD_DELETE, info.headers, info.url, nullptr, 0, nullptr, nullptr);
+	}
+	unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) override {
+		return Request(WASI_HTTP_TYPES_METHOD_OPTIONS, info.headers, info.url, nullptr, 0, nullptr, nullptr);
 	}
 
 private:
@@ -498,6 +501,8 @@ private:
 
 class WasiHTTPUtil : public HTTPFSUtil {
 public:
+	explicit WasiHTTPUtil(DatabaseInstance &db) : HTTPFSUtil(&db) {
+	}
 	unique_ptr<HTTPClient> InitializeClient(HTTPParams &http_params, const string &proto_host_port) override {
 		return make_uniq<WasiHTTPClient>(http_params.Cast<HTTPFSParams>());
 	}
@@ -508,11 +513,11 @@ public:
 
 } // namespace
 
-// Built by the httpfs extension's Load (httpfs_extension.cpp) on __wasi__ and
+// Built by httpfs's HTTPSettings::Initialize (http/http_settings.cpp) on __wasi__ and
 // installed via DBConfig::SetHTTPUtil — the same seam duckdb-wasm uses to swap
 // in its fetch transport. From then on httpfs's HTTPFileSystem talks wasi:http.
-shared_ptr<HTTPUtil> CreateWasiHTTPUtil() {
-	return make_shared_ptr<WasiHTTPUtil>();
+shared_ptr<HTTPUtil> CreateWasiHTTPUtil(DatabaseInstance &db) {
+	return make_shared_ptr<WasiHTTPUtil>(db);
 }
 
 } // namespace duckdb

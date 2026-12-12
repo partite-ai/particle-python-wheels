@@ -1,0 +1,40 @@
+Subject: cffi: build against AWS-LC without sockets
+
+AWS-LC (v5+) sets OPENSSL_NO_SOCK itself on WASI, and then declares
+neither BIO_ADDR nor SSL_set_fd, which the cffi bindings use, so
+_openssl.c fails to compile. Define BIO_ADDR as for LibreSSL/BoringSSL,
+and give SSL_set_fd a stub that fails (returns 0), as there is no
+socket to attach.
+
+--- a/src/_cffi_src/openssl/bio.py
++++ b/src/_cffi_src/openssl/bio.py
+@@ -43,7 +43,9 @@
+ #endif
+ 
+ #include <stdlib.h>
+-#if !CRYPTOGRAPHY_IS_AWSLC
++/* AWS-LC declares BIO_ADDR only with sockets; on targets where it sets
++   OPENSSL_NO_SOCK itself (WASI) it doesn't, so define it as for LibreSSL. */
++#if !CRYPTOGRAPHY_IS_AWSLC || defined(OPENSSL_NO_SOCK)
+ typedef struct sockaddr BIO_ADDR;
+ #endif
+ 
+--- a/src/_cffi_src/openssl/ssl.py
++++ b/src/_cffi_src/openssl/ssl.py
+@@ -449,6 +449,16 @@
+ int (*SSL_CTX_set_client_cert_engine)(SSL_CTX *, ENGINE *) = NULL;
+ #endif
+ 
++/* AWS-LC built without sockets (WASI) has no SSL_set_fd: there is no
++   descriptor to attach. Fail as SSL_set_fd does, by returning 0. */
++#if CRYPTOGRAPHY_IS_AWSLC && defined(OPENSSL_NO_SOCK)
++int SSL_set_fd(SSL *ssl, int fd) {
++    (void)ssl;
++    (void)fd;
++    return 0;
++}
++#endif
++
+ #if CRYPTOGRAPHY_IS_BORINGSSL
+ static const long Cryptography_HAS_VERIFIED_CHAIN = 0;
+ Cryptography_STACK_OF_X509 *(*SSL_get0_verified_chain)(const SSL *) = NULL;

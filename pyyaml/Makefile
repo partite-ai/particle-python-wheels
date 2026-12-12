@@ -1,33 +1,36 @@
-# pyyaml/Makefile — cross-build PyYAML 6.0.3 for wasm32-wasip2.
+# pyyaml/Makefile — cross-build PyYAML for wasm32-wasip2.
 #
-# Heavier than regex/cffi: PyYAML 6.0.3's sdist ships only
+# Heavier than regex/cffi: PyYAML's sdist ships only
 # yaml/_yaml.pyx (Cython source) — they dropped the pre-generated .c.
 # So this Makefile owns three steps the other wheel builds don't:
 #
 #   1. cross-build libyaml 0.2.5 as a static .a (autotools; same shape
 #      as the zlib/sqlite path in ../cpython/Makefile).
-#   2. provision a host CPython 3.14 venv with Cython 3, and run
+#   2. provision a host venv with Cython 3 (on the native build of the
+#      target's Python version, from ../cpython), and run
 #      `cython` on _yaml.pyx to generate _yaml.c.
 #   3. compile _yaml.c against libyaml.a + the wasm CPython headers,
 #      link as a shared .so with the same import-dynamic pattern used
 #      by cffi and regex.
 #
 # Outputs (consumed by the root Makefile):
-#   out/pyyaml-$(PYYAML_VERSION)-cp314-cp314-wasi_wasm32.whl
+#   out/pyyaml-$(PYYAML_VERSION)-$(WHEEL_TAG).whl
 #
-# Tagged cp314-cp314 (not abi3) because the Cython-generated extension
-# pokes at CPython internals; per-minor recompiles are the norm.
+# Tagged cp3XX-cp3XX (not abi3) because the Cython-generated extension
+# pokes at CPython internals; per-minor recompiles are the norm. So it's
+# built once per Python version (../python.mk).
 #
-#   make            build the wheel
+#   make              build the wheel for the newest Python
+#   make PYTHON=3.14  ... for 3.14
 #   make clean      wipe build trees + output (keeps .cache/ tarballs)
 
 THIS_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 # ---- versions / sources --------------------------------------------------
 
-PYYAML_VERSION  := 6.0.3
+PYYAML_VERSION  := 6.0.4
 LIBYAML_VERSION := 0.2.5
-CYTHON_VERSION  := 3.0.11
+CYTHON_VERSION  := 3.3.2
 
 PYYAML_TARBALL_URL  := https://files.pythonhosted.org/packages/source/p/pyyaml/pyyaml-$(PYYAML_VERSION).tar.gz
 LIBYAML_TARBALL_URL := https://github.com/yaml/libyaml/releases/download/$(LIBYAML_VERSION)/yaml-$(LIBYAML_VERSION).tar.gz
@@ -38,10 +41,9 @@ WASI_SDK_PATH ?= /opt/wasi-sdk
 WASI_SYSROOT  := $(WASI_SDK_PATH)/share/wasi-sysroot
 
 CPYTHON_DIR     := $(THIS_DIR)../cpython
-CPYTHON_REV     := 0e13686da8bb881b059d35e23c32bcd2e6440099
-CPYTHON_INCLUDE := $(HOME)/cargo-target/cpython-$(CPYTHON_REV)/cpython/builddir/wasi/install/include/python3.14
+include $(THIS_DIR)../python.mk
 
-WORKDIR       ?= $(HOME)/.cache/particle/wheels-pyyaml
+WORKDIR       ?= $(HOME)/.cache/particle/wheels-pyyaml/py$(PYTHON)-$(SDK_ID)
 PYYAML_SRC    := $(WORKDIR)/pyyaml-$(PYYAML_VERSION)
 LIBYAML_SRC   := $(WORKDIR)/yaml-$(LIBYAML_VERSION)
 BUILD_DIR     := $(WORKDIR)/build
@@ -59,9 +61,8 @@ LIBYAML_INCLUDE := $(LIBYAML_INSTALL)/include
 PYYAML_TARBALL  := $(CACHE_DIR)/pyyaml-$(PYYAML_VERSION).tar.gz
 LIBYAML_TARBALL := $(CACHE_DIR)/yaml-$(LIBYAML_VERSION).tar.gz
 
-WHEEL := $(OUT_DIR)/pyyaml-$(PYYAML_VERSION)-cp314-cp314-wasi_wasm32.whl
+WHEEL := $(OUT_DIR)/pyyaml-$(PYYAML_VERSION)-$(WHEEL_TAG).whl
 
-EXT_SUFFIX := .cpython-314-wasm32-wasi.so
 
 # ---- debug symbols (DEBUG=1) --------------------------------------------
 # `make DEBUG=1` adds DWARF (-g) to the _yaml.c compile without lowering
@@ -130,7 +131,7 @@ check-host-deps:
 	@test -d $(WASI_SDK_PATH)   || { echo "ERROR: WASI_SDK_PATH=$(WASI_SDK_PATH) missing"; exit 1; }
 
 cpython:
-	$(MAKE) -C $(CPYTHON_DIR)
+	$(MAKE) -C $(CPYTHON_DIR) PYTHON=$(PYTHON)
 
 # ---- sdist fetch ---------------------------------------------------------
 
@@ -192,9 +193,9 @@ $(LIBYAML_LIB): $(LIBYAML_SRC)/configure
 # uv provisions the interpreter; the venv carries only Cython. PyYAML
 # 6.0.3 needs Cython >= 3.0 (see its pyproject.toml).
 
-$(CYTHON): | check-host-deps
+$(CYTHON): | check-host-deps cpython
 	@mkdir -p $(TOOLCHAIN_DIR)
-	uv venv --python 3.14 $(HOST_PYVENV)
+	uv venv --python $(BUILD_PYTHON) $(HOST_PYVENV)
 	uv pip install --python $(HOST_PYTHON) cython==$(CYTHON_VERSION)
 
 # ---- Cython _yaml.pyx → _yaml.c ------------------------------------------
@@ -229,8 +230,12 @@ $(WHEEL): $(BUILD_DIR)/_yaml.so
 	cp $(PYYAML_SRC)/lib/_yaml/__init__.py $(BUILD_DIR)/wheel/_yaml/__init__.py
 	cp $(BUILD_DIR)/_yaml.so $(BUILD_DIR)/wheel/yaml/_yaml$(EXT_SUFFIX)
 	find $(BUILD_DIR)/wheel -name '__pycache__' -type d -exec rm -rf {} +
-	printf 'Metadata-Version: 2.1\nName: PyYAML\nVersion: %s\nSummary: YAML parser and emitter cross-built for wasm32-wasip2 (libyaml-backed)\nRequires-Python: >=3.10\nLicense: MIT\n' "$(PYYAML_VERSION)" > $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/METADATA
-	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-pyyaml 0.1\nRoot-Is-Purelib: false\nTag: cp314-cp314-wasi_wasm32\n' > $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/WHEEL
+	@# PyYAML's license, plus libyaml's: we build libyaml into _yaml.
+	@mkdir -p $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/licenses/libyaml
+	cp $(PYYAML_SRC)/LICENSE $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/licenses/LICENSE
+	cp $(LIBYAML_SRC)/License $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/licenses/libyaml/License
+	printf 'Metadata-Version: 2.4\nName: PyYAML\nVersion: %s\nSummary: YAML parser and emitter cross-built for wasm32-wasip2 (libyaml-backed)\nRequires-Python: >=3.10\nLicense-Expression: MIT\nLicense-File: LICENSE\nLicense-File: libyaml/License\n' "$(PYYAML_VERSION)" > $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/METADATA
+	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-pyyaml 0.1\nRoot-Is-Purelib: false\nTag: $(WHEEL_TAG)\n' > $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/WHEEL
 	@mkdir -p $(OUT_DIR)
 	cd $(THIS_DIR) && go run zip-wheel.go $(BUILD_DIR)/wheel $(WHEEL)
 

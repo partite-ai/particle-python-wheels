@@ -28,13 +28,14 @@ by a Makefile target:
   1. **Toolchain bootstrap** (`make toolchain`) — installs maturin via
      `cargo install --root`, downloads a CMake binary release, copies
      the PyO3 cross-compile config in place. Idempotent.
-  2. **AWS-LC for wasm32-wasip2** (`make aws-lc`) — clones AWS-LC at a
-     pinned revision, drives its CMake build with WASI SDK's
+  2. **AWS-LC for wasm32-wasip2** (`make aws-lc`) — downloads AWS-LC at
+     the revision cryptography's own CI tests against (v5.15.0 for
+     51.0.1; it needs no wasi patches since v5), drives its CMake build with WASI SDK's
      `wasi-sdk-p2.cmake` toolchain file, produces static
      libcrypto.a / libssl.a / libpki.a for the cryptography crate to
      link against.
   3. **cryptography wheel** (`make wheel`) — extracts cryptography
-     48.0.0 sdist, patches `[patch.crates-io]` to route openssl-sys at
+     51.0.1 sdist, patches `[patch.crates-io]` to route openssl-sys at
      an AWS-LC-aware fork, runs maturin with PYO3_CONFIG_FILE set so
      the build cross-compiles cleanly without a host CPython.
 

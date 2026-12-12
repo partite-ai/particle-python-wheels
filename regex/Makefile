@@ -6,36 +6,36 @@
 # the wheel by hand the same way wheels/cffi/ does.
 #
 # Outputs (consumed by the root Makefile):
-#   out/regex-$(REGEX_VERSION)-cp314-cp314-wasi_wasm32.whl
+#   out/regex-$(REGEX_VERSION)-$(WHEEL_TAG).whl
 #
-# Tagged cp314-cp314 (not abi3) because the upstream extension isn't
+# Tagged cp3XX-cp3XX (not abi3) because the upstream extension isn't
 # built against the limited Python API — it uses CPython internals and
-# is recompiled per minor version on PyPI.
+# is recompiled per minor version on PyPI. So it's built once per
+# Python version (../python.mk).
 #
-#   make            build the wheel
+#   make              build the wheel for the newest Python
+#   make PYTHON=3.14  ... for 3.14
 #   make clean      drop build trees + output (keeps .cache/ tarball)
 
 THIS_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
-REGEX_VERSION := 2026.5.9
+REGEX_VERSION := 2026.12.10
 REGEX_TARBALL_URL := https://files.pythonhosted.org/packages/source/r/regex/regex-$(REGEX_VERSION).tar.gz
 
 WASI_SDK_PATH ?= /opt/wasi-sdk
 WASI_SYSROOT  := $(WASI_SDK_PATH)/share/wasi-sysroot
 
-# Wasm CPython we cross-compile against. See cffi/Makefile for the
-# CPYTHON_REV convention.
+# Wasm CPython we cross-compile against (CPYTHON_INCLUDE etc.: ../python.mk).
 CPYTHON_DIR     := $(THIS_DIR)../cpython
-CPYTHON_REV     := 0e13686da8bb881b059d35e23c32bcd2e6440099
-CPYTHON_INCLUDE := $(HOME)/cargo-target/cpython-$(CPYTHON_REV)/cpython/builddir/wasi/install/include/python3.14
+include $(THIS_DIR)../python.mk
 
-WORKDIR    ?= $(HOME)/.cache/particle/wheels-regex
+WORKDIR    ?= $(HOME)/.cache/particle/wheels-regex/py$(PYTHON)-$(SDK_ID)
 SRC_DIR    := $(WORKDIR)/regex-$(REGEX_VERSION)
 BUILD_DIR  := $(WORKDIR)/build
 CACHE_DIR  := $(THIS_DIR).cache
 OUT_DIR    := $(THIS_DIR)out
 
-WHEEL   := $(OUT_DIR)/regex-$(REGEX_VERSION)-cp314-cp314-wasi_wasm32.whl
+WHEEL   := $(OUT_DIR)/regex-$(REGEX_VERSION)-$(WHEEL_TAG).whl
 TARBALL := $(CACHE_DIR)/regex-$(REGEX_VERSION).tar.gz
 
 # ---- debug symbols (DEBUG=1) --------------------------------------------
@@ -60,10 +60,6 @@ $(BUILD_MODE_STAMP): FORCE
 	@mkdir -p $(dir $@)
 	@[ "$$(cat $@ 2>/dev/null)" = "$(BUILD_MODE)" ] || \
 	    { echo "  build mode -> $(BUILD_MODE)"; echo "$(BUILD_MODE)" > $@; }
-
-# cp314 ext-suffix the host CPython will look for when importing
-# `regex._regex` on wasi.
-EXT_SUFFIX := .cpython-314-wasm32-wasi.so
 
 CFLAGS := --target=wasm32-wasip2 \
           --sysroot=$(WASI_SYSROOT) \
@@ -98,9 +94,9 @@ all: $(WHEEL)
 	@ls -lh $(WHEEL) | awk '{print $$5"  "$$NF}'
 
 # Recursively kick the cpython sub-build; it owns its own up-to-date
-# check, so this is near-instant once libpython3.14.so is in place.
+# check, so this is near-instant once libpython is in place.
 cpython:
-	$(MAKE) -C $(CPYTHON_DIR)
+	$(MAKE) -C $(CPYTHON_DIR) PYTHON=$(PYTHON)
 
 # ---- source fetch ----
 
@@ -157,10 +153,13 @@ $(WHEEL): $(BUILD_DIR)/_regex.so $(SRC_DIR)/setup.py
 	find $(BUILD_DIR)/wheel/regex -name '__pycache__' -type d -exec rm -rf {} +
 	# Place compiled .so where Python's importer will find it.
 	cp $(BUILD_DIR)/_regex.so $(BUILD_DIR)/wheel/regex/_regex$(EXT_SUFFIX)
+	# Upstream's license file, as its own wheels ship it (PEP 639).
+	@mkdir -p $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/licenses
+	cp $(SRC_DIR)/LICENSE.txt $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/licenses/LICENSE.txt
 	# Minimal METADATA + WHEEL. License pulled from upstream's
 	# pyproject (Apache-2.0 AND CNRI-Python).
-	printf 'Metadata-Version: 2.1\nName: regex\nVersion: %s\nSummary: regex cross-built for wasm32-wasip2 (CPython 3.14)\nRequires-Python: >=3.10\nLicense: Apache-2.0 AND CNRI-Python\n' "$(REGEX_VERSION)" > $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/METADATA
-	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-regex 0.1\nRoot-Is-Purelib: false\nTag: cp314-cp314-wasi_wasm32\n' > $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/WHEEL
+	printf 'Metadata-Version: 2.4\nName: regex\nVersion: %s\nSummary: regex cross-built for wasm32-wasip2 (CPython $(PYTHON))\nRequires-Python: >=3.10\nLicense-Expression: Apache-2.0 AND CNRI-Python\nLicense-File: LICENSE.txt\n' "$(REGEX_VERSION)" > $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/METADATA
+	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-regex 0.1\nRoot-Is-Purelib: false\nTag: $(WHEEL_TAG)\n' > $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/WHEEL
 	@mkdir -p $(OUT_DIR)
 	cd $(THIS_DIR) && go run zip-wheel.go $(BUILD_DIR)/wheel $(WHEEL)
 

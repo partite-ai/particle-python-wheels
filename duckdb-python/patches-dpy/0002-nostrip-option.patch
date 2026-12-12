@@ -1,0 +1,20 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -201,9 +201,17 @@
+ # ────────────────────────────────────────────
+ add_subdirectory(src)
+ 
++# particle: DUCKDB_PY_NOSTRIP keeps nanobind from stripping the module at
++# link time (-Wl,-s), so a debug build keeps its DWARF and names.
++option(DUCKDB_PY_NOSTRIP "Do not strip the _duckdb module" OFF)
++set(DUCKDB_PY_NB_NOSTRIP)
++if(DUCKDB_PY_NOSTRIP)
++  set(DUCKDB_PY_NB_NOSTRIP NOSTRIP)
++endif()
+ nanobind_add_module(
+   _duckdb
+   NB_STATIC
++  ${DUCKDB_PY_NB_NOSTRIP}
+   ${DUCKDB_PY_STABLE_ABI}
+   $<TARGET_OBJECTS:python_src>
+   $<TARGET_OBJECTS:python_arrow>

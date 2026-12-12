@@ -1,0 +1,19 @@
+--- a/src/storage/storage_manager.cpp
++++ b/src/storage/storage_manager.cpp
+@@ -442,6 +442,16 @@
+ 		                   path);
+ 		resolved_io_mode = FileIOMode::BUFFERED_IO;
+ 	}
++#ifdef __wasi__
++	// wasi-libc's mmap is an emulation (malloc + pread) that never writes a
++	// shared mapping back to its file, so the MMAP storage path would lose
++	// writes. Fall back to BUFFERED_IO, as for encryption above.
++	if (resolved_io_mode == FileIOMode::MMAP) {
++		DUCKDB_LOG_WARNING(db.GetDatabase(),
++		                   "MMAP IO_MODE is not supported on wasi; falling back to BUFFERED_IO for \"%s\"", path);
++		resolved_io_mode = FileIOMode::BUFFERED_IO;
++	}
++#endif
+ 	options.io_mode = resolved_io_mode;
+ 	options.mmap_reserve_size = storage_options.mmap_reserve_size;
+ 	options.debug_initialize = config.options.debug_initialize;

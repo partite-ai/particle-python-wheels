@@ -29,7 +29,7 @@ we ship.
 | Package       | Version    | Wheel tags                                      |
 | ------------- | ---------- | ----------------------------------------------- |
 | cffi          | 2.1.1      | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |
-| cryptography  | 48.0.0     | `cp314-abi3-wasi_wasm32` (one wheel, 3.14+)     |
+| cryptography  | 51.0.1     | `cp314-abi3-wasi_wasm32` (one wheel, 3.14+)     |
 | pydantic-core | 2.50.5     | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |
 | regex         | 2026.12.10 | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |
 | PyYAML        | 6.0.4      | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |

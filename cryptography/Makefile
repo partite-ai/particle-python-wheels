@@ -24,21 +24,23 @@ THIS_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 # ---- versions / sources --------------------------------------------------
 
-CRYPTOGRAPHY_VERSION := 48.0.0
-CRYPTOGRAPHY_SDIST_URL := https://files.pythonhosted.org/packages/9f/a9/db8f313fdcd85d767d4973515e1db101f9c71f95fced83233de224673757/cryptography-$(CRYPTOGRAPHY_VERSION).tar.gz
+CRYPTOGRAPHY_VERSION := 51.0.1
+CRYPTOGRAPHY_SDIST_URL := https://files.pythonhosted.org/packages/e5/a7/3c9b78fd33e9c264b88fb9233dba784eb3516c892386b404f93e4cb5c68b/cryptography-$(CRYPTOGRAPHY_VERSION).tar.gz
 
-# AWS-LC release with wasm32-wasi support. Track CI's pinned ref so
-# we're using something they themselves test against.
-AWS_LC_REV := v1.73.0
+# AWS-LC release with wasm32-wasi support. Track the ref cryptography's CI
+# tests against (.github/workflows/ci.yml at the CRYPTOGRAPHY_VERSION tag:
+# 51.0.1 pins v5.15.0), so we use something they themselves test.
+AWS_LC_REV := v5.15.0
 AWS_LC_TARBALL_URL := https://github.com/aws/aws-lc/archive/refs/tags/$(AWS_LC_REV).tar.gz
 
-# maturin and cmake versions we install into .toolchain/.
-MATURIN_VERSION := 1.9.4
+# maturin and cmake versions we install into .toolchain/. cryptography's
+# pyproject requires maturin>=1.14.1.
+MATURIN_VERSION := 1.16.0
 CMAKE_VERSION   := 3.30.5
 # bindgen-cli is invoked by openssl-sys's build.rs to generate Rust FFI
 # bindings from AWS-LC's headers (the AWS-LC code path needs it; the
 # stock OpenSSL path doesn't).
-BINDGEN_VERSION := 0.71.1
+BINDGEN_VERSION := 0.73.2
 
 # ---- paths ---------------------------------------------------------------
 
@@ -74,10 +76,14 @@ OUT_DIR       := $(THIS_DIR)out
 # Tooling we install locally. PATH-injection happens once in the
 # recipes — having explicit absolute paths avoids surprises from
 # shell PATH inheritance.
+# maturin and bindgen install into per-version roots, so bumping either
+# pin installs the new one (their rules are order-only).
 TOOLCHAIN_BIN := $(TOOLCHAIN_DIR)/bin
-MATURIN       := $(TOOLCHAIN_BIN)/maturin
+MATURIN_ROOT  := $(TOOLCHAIN_DIR)/maturin-$(MATURIN_VERSION)
+BINDGEN_ROOT  := $(TOOLCHAIN_DIR)/bindgen-$(BINDGEN_VERSION)
+MATURIN       := $(MATURIN_ROOT)/bin/maturin
 CMAKE         := $(TOOLCHAIN_BIN)/cmake
-BINDGEN       := $(TOOLCHAIN_BIN)/bindgen
+BINDGEN       := $(BINDGEN_ROOT)/bin/bindgen
 
 # Host venv (on BUILD_PYTHON, ../python.mk) plus cffi + setuptools — needed to run
 # cryptography-cffi's build.rs (it invokes _cffi_src/build_openssl.py
@@ -95,14 +101,15 @@ CRYPTOGRAPHY_TARBALL := $(CACHE_DIR)/cryptography-$(CRYPTOGRAPHY_VERSION).tar.gz
 AWS_LC_TARBALL       := $(CACHE_DIR)/aws-lc-$(AWS_LC_REV).tar.gz
 
 # AWS-LC build dir + artifacts the cryptography crate will link against.
-AWS_LC_BUILD     := $(BUILD_DIR)/aws-lc-build
-AWS_LC_PREFIX    := $(BUILD_DIR)/aws-lc-install
+# Per-revision, so bumping AWS_LC_REV rebuilds (the rule is order-only).
+AWS_LC_BUILD     := $(BUILD_DIR)/aws-lc-$(AWS_LC_REV)-build
+AWS_LC_PREFIX    := $(BUILD_DIR)/aws-lc-$(AWS_LC_REV)-install
 AWS_LC_LIBCRYPTO := $(AWS_LC_PREFIX)/lib/libcrypto.a
 AWS_LC_LIBSSL    := $(AWS_LC_PREFIX)/lib/libssl.a
 
-# Final output. Maturin's own filename is cp3XX-abi3-any; we retag it
-# to wasi_wasm32 after the build (see the recipe for $(WHEEL_OUT)) so
-# pip on a non-wasi host correctly ignores this wheel as incompatible.
+# Final output. Maturin's own filename is cp3XX-abi3-wasi_0_0_0_wasm32;
+# we retag it to wasi_wasm32 after the build (see the recipe for
+# $(WHEEL_OUT)), the platform tag particle and the other wheels use.
 WHEEL_OUT := $(OUT_DIR)/cryptography-$(CRYPTOGRAPHY_VERSION)-$(PY_TAG)-abi3-wasi_wasm32.whl
 
 # Detect host arch for the cmake tarball — kitware ships per-arch.
@@ -159,7 +166,7 @@ $(HOST_PYTHON): | check-host-deps cpython
 # toolchain dir, doesn't pollute $CARGO_HOME/bin.
 $(MATURIN): | check-host-deps
 	@mkdir -p $(TOOLCHAIN_DIR)
-	cargo install --root $(TOOLCHAIN_DIR) --locked maturin@$(MATURIN_VERSION)
+	cargo install --root $(MATURIN_ROOT) --locked maturin@$(MATURIN_VERSION)
 
 # Same pattern for bindgen-cli; openssl-sys's AWS-LC binding-gen path
 # shells out to a `bindgen` binary at build time. We point it at the
@@ -171,7 +178,7 @@ $(MATURIN): | check-host-deps
 # falling back to the host's /usr/include.
 $(BINDGEN): | check-host-deps
 	@mkdir -p $(TOOLCHAIN_DIR)
-	cargo install --root $(TOOLCHAIN_DIR) --locked bindgen-cli@$(BINDGEN_VERSION)
+	cargo install --root $(BINDGEN_ROOT) --locked bindgen-cli@$(BINDGEN_VERSION)
 
 # CMake binary release from Kitware. The tarball ships a portable
 # self-contained tree; we extract directly into .toolchain/ so the
@@ -220,6 +227,10 @@ $(AWS_LC_SRC)/CMakeLists.txt: $(AWS_LC_TARBALL) $(wildcard $(THIS_DIR)patches-aw
 # find_package / try_compile work cross-compiled. The DISABLE_* flags
 # below skip subprojects that need a host Perl/Go (which we have
 # neither in the sandbox nor want as dependencies).
+# AWS-LC's include/openssl/target.h sets OPENSSL_NO_SOCK, OPENSSL_NO_TTY and
+# no-threads itself on WASI (since v5), so it needs no patches here and we
+# must not define those (-Werror,-Wmacro-redefined). patches-aws-lc/ is
+# still applied if it has any.
 # AWS-LC builds with -Werror, and wasi-sdk 35's clang (LLVM 23) warns
 # -Wunused-but-set-global on some of its globals (crypto/ube); a
 # -Wno-error=... wins over -Werror whatever the order, so it stays a
@@ -238,7 +249,7 @@ $(AWS_LC_LIBCRYPTO): | $(AWS_LC_SRC)/CMakeLists.txt $(CMAKE)
 	    -DDISABLE_PERL=ON \
 	    -DDISABLE_GO=ON \
 	    -DOPENSSL_NO_ASM=ON \
-	    -DCMAKE_C_FLAGS='-fPIC -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_GETPID -D_WASI_EMULATED_PROCESS_CLOCKS -DOPENSSL_NO_TTY -Wno-error=unused-but-set-global'
+	    -DCMAKE_C_FLAGS='-fPIC -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_GETPID -D_WASI_EMULATED_PROCESS_CLOCKS -Wno-error=unused-but-set-global'
 	$(CMAKE) --build $(AWS_LC_BUILD) --parallel
 	$(CMAKE) --install $(AWS_LC_BUILD)
 	@printf '✓  aws-lc: '; ls -lh $@ | awk '{print $$5"  "$$NF}'
@@ -283,12 +294,22 @@ $(CRYPTOGRAPHY_SRC)/pyproject.toml: $(CRYPTOGRAPHY_TARBALL)
 	touch $@
 
 # Patches against the cryptography sdist tree live in
-# patches-cryptography/. Each is `patch -p1` applied. Currently:
-#   0001-cffi-build-rs-honor-WASM_PYTHON_INCLUDE.patch — lets us
-#     override cryptography-cffi/build.rs's host-include resolution
-#     with the wasm CPython's include dir (host has LONG_BIT=64,
-#     target is 32-bit, pyport.h trips on the mismatch).
+# patches-cryptography/; each is `patch -p1` applied:
+#   0001-cffi-aws-lc-without-sockets.patch — AWS-LC v5 sets
+#     OPENSSL_NO_SOCK itself on WASI and then declares neither BIO_ADDR
+#     nor SSL_set_fd, which the cffi bindings use: define BIO_ADDR as for
+#     LibreSSL, and stub SSL_set_fd to fail (no socket to attach).
+# The cffi build.rs patch we used to carry (it read the *host* Python's
+# include dir, whose LONG_BIT=64 trips pyport.h on 32-bit wasm) is
+# upstream: build.rs derives the include dir from PYO3_CROSS_LIB_DIR. We
+# set that below to the wasm CPython's install/lib/pythonX.Y, so build.rs
+# uses install/include/pythonX.Y.
+#
+# Re-extract first, so a changed patch applies to a clean tree rather than
+# on top of its old version (this also drops cargo's target/ in the tree).
 $(BUILD_DIR)/.patched: $(CRYPTOGRAPHY_SRC)/pyproject.toml $(wildcard $(THIS_DIR)patches-cryptography/*.patch)
+	rm -rf $(CRYPTOGRAPHY_SRC)
+	tar -xzf $(CRYPTOGRAPHY_TARBALL) -C $(BUILD_DIR)/src
 	@for p in $(wildcard $(THIS_DIR)patches-cryptography/*.patch); do \
 	    echo "  applying $$p"; \
 	    (cd $(CRYPTOGRAPHY_SRC) && patch -p1 --no-backup-if-mismatch < $$p) || exit 1; \
@@ -298,11 +319,11 @@ $(BUILD_DIR)/.patched: $(CRYPTOGRAPHY_SRC)/pyproject.toml $(wildcard $(THIS_DIR)
 $(WHEEL_OUT): $(BUILD_DIR)/.patched $(AWS_LC_LIBCRYPTO) $(MATURIN) $(BINDGEN) $(HOST_PYTHON) $(PYO3_CONFIG_FILE_ABS) | cpython
 	@mkdir -p $(OUT_DIR)
 	cd $(CRYPTOGRAPHY_SRC) && \
-	  PATH=$(TOOLCHAIN_BIN):$$PATH \
+	  PATH=$(MATURIN_ROOT)/bin:$(BINDGEN_ROOT)/bin:$(TOOLCHAIN_BIN):$$PATH \
 	  PYO3_CONFIG_FILE=$(PYO3_CONFIG_FILE_ABS) \
 	  PYO3_CROSS=1 \
 	  PYO3_PYTHON=$(HOST_PYTHON) \
-	  WASM_PYTHON_INCLUDE=$(CPYTHON_INCLUDE) \
+	  PYO3_CROSS_LIB_DIR=$(CPYTHON_WASI_DIR)/install/lib/python$(PYTHON) \
 	  AWS_LC_INSTALL_DIR=$(AWS_LC_PREFIX) \
 	  OPENSSL_DIR=$(AWS_LC_PREFIX) \
 	  OPENSSL_LIB_DIR=$(AWS_LC_PREFIX)/lib \
@@ -321,12 +342,11 @@ $(WHEEL_OUT): $(BUILD_DIR)/.patched $(AWS_LC_LIBCRYPTO) $(MATURIN) $(BINDGEN) $(
 	  CARGO_TARGET_WASM32_WASIP2_LINKER=$(WASI_SDK_PATH)/bin/clang \
 	  $(MATURIN) build --release --target wasm32-wasip2 \
 	    --out $(OUT_DIR)
-	@# Maturin tags its output cp3XX-abi3-any; the wasi-cross build is
-	@# only loadable inside a wasm32-wasip2 CPython, so retag to
-	@# cp3XX-abi3-wasi_wasm32 — pip then correctly ignores it on
-	@# non-wasi hosts. `wheel tags --remove` drops the original.
+	@# Maturin (1.10+) tags its output for the wasi platform as
+	@# cp3XX-abi3-wasi_0_0_0_wasm32; particle (like the rest of this repo)
+	@# uses wasi_wasm32, so retag. `wheel tags --remove` drops the original.
 	$(HOST_PYTHON) -m wheel tags --remove --platform-tag wasi_wasm32 \
-	  $(OUT_DIR)/cryptography-$(CRYPTOGRAPHY_VERSION)-$(PY_TAG)-abi3-any.whl
+	  $(OUT_DIR)/cryptography-$(CRYPTOGRAPHY_VERSION)-$(PY_TAG)-abi3-wasi_0_0_0_wasm32.whl
 	@printf '✓  wheel: '; ls -lh $@ | awk '{print $$5"  "$$NF}'
 
 # =============================================================================

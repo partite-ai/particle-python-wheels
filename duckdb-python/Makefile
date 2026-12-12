@@ -711,10 +711,14 @@ $(MMAN_STUB_OBJ): $(MMAN_STUB_SRC) $(BUILD_MODE_STAMP) | $(CMAKE)
 # duckdb_yyjson, whose ZSTDLIB_VISIBLE / LZ4LIB_API macros force
 # visibility("default") past our -fvisibility=hidden). None of that is a public surface — the module only needs
 # to expose PyInit__duckdb (the import hook), _initialize + __wasm_apply_data_relocs
-# (the dyld's reactor-init + relocation entry points).
+# (the dyld's reactor-init + relocation entry points). keep-graph.py adds
+# every export the module also imports through the GOT (its own vtables,
+# typeinfo and address-taken functions, reached that way because they're
+# preemptible): the linker resolves those imports from its exports.
 WASM_EXPORTS_GRAPH := $(THIS_DIR)wasm-keep-exports.json
+KEEP_GRAPH         := $(THIS_DIR)keep-graph.py
 
-$(BUILD_DIR)/_duckdb$(EXT_SUFFIX): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN_OBJ) $(MMAN_STUB_OBJ) $(WASM_OPT) $(WASM_EXPORTS_GRAPH)
+$(BUILD_DIR)/_duckdb$(EXT_SUFFIX): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN_OBJ) $(MMAN_STUB_OBJ) $(WASM_OPT) $(WASM_EXPORTS_GRAPH) $(KEEP_GRAPH)
 	@echo "  building _duckdb with JOBS=$(JOBS) (nproc=$(NPROC), mem=$(MEM_GB)GB)"
 	$(CMAKE) --build $(CMAKE_BUILD) --parallel $(JOBS) --target _duckdb
 	@# Locate the built module (pybind names it _duckdb<EXT_SUFFIX>).
@@ -734,7 +738,8 @@ $(BUILD_DIR)/_duckdb$(EXT_SUFFIX): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN
 	@#     and recompacts (metadce re-emits less densely), reclaiming ~20-25%.
 	@if [ -z "$(DEBUG)" ]; then \
 	   echo "  wasm-metadce (prune exports -> keep-set)"; \
-	   $(WASM_METADCE) $@ --graph-file $(WASM_EXPORTS_GRAPH) -o $@.mdce >/dev/null && mv $@.mdce $@; \
+	   $(HOST_PYTHON) $(KEEP_GRAPH) $(WASM_EXPORTS_GRAPH) $@ $@.keep.json && \
+	   $(WASM_METADCE) $@ --graph-file $@.keep.json -o $@.mdce >/dev/null && mv $@.mdce $@; \
 	   echo "  wasm-opt -Oz (size pass)"; \
 	   $(WASM_OPT) -Oz $@ -o $@.opt && mv $@.opt $@; \
 	   printf '✓  _duckdb module (metadce + wasm-opt -Oz): '; ls -lh $@ | awk '{print $$5"  "$$NF}'; \

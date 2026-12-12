@@ -771,14 +771,24 @@ $(BUILD_DIR)/$(DPY_MODULE): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN_OBJ) $
 
 wheel: $(WHEEL)
 
-$(WHEEL): $(BUILD_DIR)/$(DPY_MODULE)
+$(WHEEL): $(BUILD_DIR)/$(DPY_MODULE) $(THIS_DIR)collect-licenses.sh $(THIS_DIR)../LICENSE
 	@rm -rf $(BUILD_DIR)/wheel
 	@mkdir -p $(BUILD_DIR)/wheel/duckdb
 	@mkdir -p $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info
 	cp -r $(DPY_SRC)/duckdb/. $(BUILD_DIR)/wheel/duckdb/
 	cp $(BUILD_DIR)/$(DPY_MODULE) $(BUILD_DIR)/wheel/$(DPY_MODULE)
 	find $(BUILD_DIR)/wheel -name '__pycache__' -type d -exec rm -rf {} +
-	printf 'Metadata-Version: 2.1\nName: duckdb\nVersion: %s\nSummary: DuckDB analytical database, cross-built for wasm32-wasip2 (nanobind binding; numpy/pandas/pyarrow optional at runtime)\nRequires-Python: >=3.12\nLicense: MIT\n' "$(DUCKDB_PYTHON_VERSION)" \
+	@# The license files of everything compiled into the module (duckdb,
+	@# its third_party code, the extensions, expat, minizip-ng, nanobind,
+	@# our wasi:http client), each listed as a License-File. The license
+	@# expression stays upstream's.
+	DPY_SRC=$(DPY_SRC) CORE_SRC=$(CORE_SRC) INET_SRC=$(INET_SRC) \
+	  EXCEL_SRC=$(EXCEL_SRC) HTTPFS_SRC=$(HTTPFS_SRC) EXPAT_SRC=$(EXPAT_SRC) \
+	  MINIZIP_SRC=$(MINIZIP_SRC) REPO_LICENSE=$(THIS_DIR)../LICENSE \
+	  NANOBIND_PKG=$$($(HOST_PYTHON) -c 'import nanobind, os; print(os.path.dirname(nanobind.__file__))') \
+	  sh $(THIS_DIR)collect-licenses.sh $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info/licenses
+	{ printf 'Metadata-Version: 2.4\nName: duckdb\nVersion: %s\nSummary: DuckDB analytical database, cross-built for wasm32-wasip2 (nanobind binding; numpy/pandas/pyarrow optional at runtime)\nRequires-Python: >=3.12\nLicense-Expression: MIT\n' "$(DUCKDB_PYTHON_VERSION)"; \
+	  cd $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info/licenses && find . -type f | LC_ALL=C sort | sed 's|^\./|License-File: |'; } \
 	  > $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info/METADATA
 	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-duckdb 0.1\nRoot-Is-Purelib: false\nTag: $(DPY_WHEEL_TAG)\n' \
 	  > $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info/WHEEL

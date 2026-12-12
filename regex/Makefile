@@ -153,9 +153,12 @@ $(WHEEL): $(BUILD_DIR)/_regex.so $(SRC_DIR)/setup.py
 	find $(BUILD_DIR)/wheel/regex -name '__pycache__' -type d -exec rm -rf {} +
 	# Place compiled .so where Python's importer will find it.
 	cp $(BUILD_DIR)/_regex.so $(BUILD_DIR)/wheel/regex/_regex$(EXT_SUFFIX)
+	# Upstream's license file, as its own wheels ship it (PEP 639).
+	@mkdir -p $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/licenses
+	cp $(SRC_DIR)/LICENSE.txt $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/licenses/LICENSE.txt
 	# Minimal METADATA + WHEEL. License pulled from upstream's
 	# pyproject (Apache-2.0 AND CNRI-Python).
-	printf 'Metadata-Version: 2.1\nName: regex\nVersion: %s\nSummary: regex cross-built for wasm32-wasip2 (CPython $(PYTHON))\nRequires-Python: >=3.10\nLicense: Apache-2.0 AND CNRI-Python\n' "$(REGEX_VERSION)" > $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/METADATA
+	printf 'Metadata-Version: 2.4\nName: regex\nVersion: %s\nSummary: regex cross-built for wasm32-wasip2 (CPython $(PYTHON))\nRequires-Python: >=3.10\nLicense-Expression: Apache-2.0 AND CNRI-Python\nLicense-File: LICENSE.txt\n' "$(REGEX_VERSION)" > $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/METADATA
 	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-regex 0.1\nRoot-Is-Purelib: false\nTag: $(WHEEL_TAG)\n' > $(BUILD_DIR)/wheel/regex-$(REGEX_VERSION).dist-info/WHEEL
 	@mkdir -p $(OUT_DIR)
 	cd $(THIS_DIR) && go run zip-wheel.go $(BUILD_DIR)/wheel $(WHEEL)

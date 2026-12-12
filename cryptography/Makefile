@@ -316,7 +316,7 @@ $(BUILD_DIR)/.patched: $(CRYPTOGRAPHY_SRC)/pyproject.toml $(wildcard $(THIS_DIR)
 	done
 	touch $@
 
-$(WHEEL_OUT): $(BUILD_DIR)/.patched $(AWS_LC_LIBCRYPTO) $(MATURIN) $(BINDGEN) $(HOST_PYTHON) $(PYO3_CONFIG_FILE_ABS) | cpython
+$(WHEEL_OUT): $(THIS_DIR)add-licenses.py $(BUILD_DIR)/.patched $(AWS_LC_LIBCRYPTO) $(MATURIN) $(BINDGEN) $(HOST_PYTHON) $(PYO3_CONFIG_FILE_ABS) | cpython
 	@mkdir -p $(OUT_DIR)
 	cd $(CRYPTOGRAPHY_SRC) && \
 	  PATH=$(MATURIN_ROOT)/bin:$(BINDGEN_ROOT)/bin:$(TOOLCHAIN_BIN):$$PATH \
@@ -347,6 +347,18 @@ $(WHEEL_OUT): $(BUILD_DIR)/.patched $(AWS_LC_LIBCRYPTO) $(MATURIN) $(BINDGEN) $(
 	@# uses wasi_wasm32, so retag. `wheel tags --remove` drops the original.
 	$(HOST_PYTHON) -m wheel tags --remove --platform-tag wasi_wasm32 \
 	  $(OUT_DIR)/cryptography-$(CRYPTOGRAPHY_VERSION)-$(PY_TAG)-abi3-wasi_0_0_0_wasm32.whl
+	@# AWS-LC is linked into the module, so its license, NOTICE and the
+	@# license of its fiat code go in the wheel too: unpack, add, repack
+	@# (wheel pack regenerates RECORD).
+	rm -rf $(BUILD_DIR)/wheel-unpack
+	$(HOST_PYTHON) -m wheel unpack -d $(BUILD_DIR)/wheel-unpack $@
+	$(HOST_PYTHON) $(THIS_DIR)add-licenses.py \
+	  $(BUILD_DIR)/wheel-unpack/cryptography-$(CRYPTOGRAPHY_VERSION)/cryptography-$(CRYPTOGRAPHY_VERSION).dist-info \
+	  aws-lc $(AWS_LC_SRC)/LICENSE $(AWS_LC_SRC)/NOTICE
+	$(HOST_PYTHON) $(THIS_DIR)add-licenses.py \
+	  $(BUILD_DIR)/wheel-unpack/cryptography-$(CRYPTOGRAPHY_VERSION)/cryptography-$(CRYPTOGRAPHY_VERSION).dist-info \
+	  aws-lc/fiat $(AWS_LC_SRC)/third_party/fiat/LICENSE
+	$(HOST_PYTHON) -m wheel pack -d $(OUT_DIR) $(BUILD_DIR)/wheel-unpack/cryptography-$(CRYPTOGRAPHY_VERSION)
 	@printf '✓  wheel: '; ls -lh $@ | awk '{print $$5"  "$$NF}'
 
 # =============================================================================

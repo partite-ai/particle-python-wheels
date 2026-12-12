@@ -58,7 +58,8 @@ version, and tagged `cp314-abi3`.
 `scripts/check-wheel-abi.py` checks every wheel the build collects: a
 `cpXY-cpXY` wheel's modules must be named `.cpython-XY-...`, an abi3
 wheel's may import nothing from CPython outside the stable ABI, and no
-module may need a shared library the runtime doesn't provide.
+module may need a shared library the runtime doesn't provide. Every
+wheel must also carry its license files (see [License](#license)).
 
 ### C++
 
@@ -295,6 +296,17 @@ WASI-specific so pip on non-WASI hosts treats them as incompatible
 and falls through to PyPI. Without this tag the wheels would be
 picked on regular linux/mac/win interpreters too — and fail to load,
 because the `.so`s inside are wasm.
+
+## License
+
+This repository's own code — the Makefiles, scripts, patches and the
+wasi:http client in `duckdb-httpfs-wasi/` — is licensed under the
+[Apache License 2.0](./LICENSE). The wheels it builds are not: each
+stays under its upstream project's license, plus the licenses of any
+libraries built into it. Each wheel carries those license files in
+`*.dist-info/licenses/`, listed as `License-File` in its METADATA: the
+hand-built wheels (cffi, regex, PyYAML, duckdb) copy them in, and
+cryptography adds AWS-LC's to what maturin packages.
 
 [cpython-fork]: https://github.com/dicej/cpython
 [cpython-rev]: https://github.com/dicej/cpython/commit/0e13686da8bb881b059d35e23c32bcd2e6440099

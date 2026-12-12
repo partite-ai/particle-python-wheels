@@ -208,9 +208,13 @@ $(WHEEL): $(BUILD_DIR)/_cffi_backend.so $(SRC_DIR)/setup.py
 	cp -r $(SRC_DIR)/src/cffi/. $(BUILD_DIR)/wheel/cffi/
 	# Place our compiled _cffi_backend.so at the top of site-packages.
 	cp $(BUILD_DIR)/_cffi_backend.so $(BUILD_DIR)/wheel/_cffi_backend$(EXT_SUFFIX)
+	# Upstream's license file, as its own wheels ship it (PEP 639).
+	@mkdir -p $(BUILD_DIR)/wheel/cffi-$(CFFI_VERSION).dist-info/licenses
+	cp $(SRC_DIR)/LICENSE $(BUILD_DIR)/wheel/cffi-$(CFFI_VERSION).dist-info/licenses/LICENSE
 	# Write minimal METADATA + WHEEL files (skip RECORD; cpython doesn't
-	# enforce it and we don't have sha256-summing tooling here).
-	printf 'Metadata-Version: 2.1\nName: cffi\nVersion: %s\nSummary: cffi cross-built for wasm32-wasip2 (uses our libffi-wasi)\nRequires-Python: >=3.9\nLicense: MIT\nRequires-Dist: pycparser\n' "$(CFFI_VERSION)" > $(BUILD_DIR)/wheel/cffi-$(CFFI_VERSION).dist-info/METADATA
+	# enforce it and we don't have sha256-summing tooling here). The
+	# license expression is upstream's (cffi 2.1 is MIT-0).
+	printf 'Metadata-Version: 2.4\nName: cffi\nVersion: %s\nSummary: cffi cross-built for wasm32-wasip2 (links the particle runtime'"'"'s libffi)\nRequires-Python: >=3.9\nLicense-Expression: MIT-0\nLicense-File: LICENSE\nRequires-Dist: pycparser\n' "$(CFFI_VERSION)" > $(BUILD_DIR)/wheel/cffi-$(CFFI_VERSION).dist-info/METADATA
 	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-cffi 0.1\nRoot-Is-Purelib: false\nTag: $(WHEEL_TAG)\n' > $(BUILD_DIR)/wheel/cffi-$(CFFI_VERSION).dist-info/WHEEL
 	@mkdir -p $(OUT_DIR)
 	cd $(THIS_DIR) && go run zip-wheel.go $(BUILD_DIR)/wheel $(WHEEL)

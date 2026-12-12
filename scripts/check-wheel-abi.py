@@ -23,6 +23,9 @@ libraries the Python runtime that loads it provides, or that the wheel
 carries itself: one that needs anything else can't be loaded. The
 runtime provides the C++ runtime (wasi-sdk's exceptions build of
 libc++, libc++abi and libunwind), so a C++ module links against it.
+
+Every wheel must also carry its license files (PEP 639): at least one
+License-File in METADATA, each present under .dist-info/licenses/.
 """
 
 import argparse
@@ -134,6 +137,22 @@ def stable_abi(path):
     return set(doc.get("function", {})) | set(doc.get("data", {}))
 
 
+def check_licenses(path, wheel):
+    """Each License-File in METADATA exists under .dist-info/licenses/."""
+    names = wheel.namelist()
+    meta = [n for n in names if n.count("/") == 1 and n.endswith(".dist-info/METADATA")]
+    if not meta:
+        return [f"{path}: no .dist-info/METADATA"]
+    dist_info = meta[0].rsplit("/", 1)[0]
+    header = wheel.read(meta[0]).decode("utf-8").split("\n\n", 1)[0]
+    files = [line.split(":", 1)[1].strip() for line in header.splitlines()
+             if line.startswith("License-File:")]
+    if not files:
+        return [f"{path}: no License-File in METADATA (the wheel must carry its license files)"]
+    return [f"{path}: License-File {f} is not in {dist_info}/licenses/"
+            for f in files if f"{dist_info}/licenses/{f}" not in names]
+
+
 def check_wheel(path, stable):
     problems = []
     with zipfile.ZipFile(path) as wheel:
@@ -145,6 +164,7 @@ def check_wheel(path, stable):
                         tag = line.split(":", 1)[1].strip()
         if tag is None:
             return [f"{path}: no Tag in .dist-info/WHEEL"]
+        problems += check_licenses(path, wheel)
         py, abi, _plat = tag.split("-")
         carried = {m.rsplit("/", 1)[-1] for m in wheel.namelist() if m.endswith(".so")}
         for member in wheel.namelist():
@@ -192,7 +212,7 @@ def main():
         print(f"check-wheel-abi: {msg}", file=sys.stderr)
     if problems:
         sys.exit(1)
-    print(f"check-wheel-abi: {len(args.wheels)} wheels match their ABI tags and link with the runtime")
+    print(f"check-wheel-abi: {len(args.wheels)} wheels match their ABI tags, link with the runtime and carry their licenses")
 
 
 if __name__ == "__main__":

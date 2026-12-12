@@ -230,7 +230,11 @@ $(WHEEL): $(BUILD_DIR)/_yaml.so
 	cp $(PYYAML_SRC)/lib/_yaml/__init__.py $(BUILD_DIR)/wheel/_yaml/__init__.py
 	cp $(BUILD_DIR)/_yaml.so $(BUILD_DIR)/wheel/yaml/_yaml$(EXT_SUFFIX)
 	find $(BUILD_DIR)/wheel -name '__pycache__' -type d -exec rm -rf {} +
-	printf 'Metadata-Version: 2.1\nName: PyYAML\nVersion: %s\nSummary: YAML parser and emitter cross-built for wasm32-wasip2 (libyaml-backed)\nRequires-Python: >=3.10\nLicense: MIT\n' "$(PYYAML_VERSION)" > $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/METADATA
+	@# PyYAML's license, plus libyaml's: we build libyaml into _yaml.
+	@mkdir -p $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/licenses/libyaml
+	cp $(PYYAML_SRC)/LICENSE $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/licenses/LICENSE
+	cp $(LIBYAML_SRC)/License $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/licenses/libyaml/License
+	printf 'Metadata-Version: 2.4\nName: PyYAML\nVersion: %s\nSummary: YAML parser and emitter cross-built for wasm32-wasip2 (libyaml-backed)\nRequires-Python: >=3.10\nLicense-Expression: MIT\nLicense-File: LICENSE\nLicense-File: libyaml/License\n' "$(PYYAML_VERSION)" > $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/METADATA
 	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-pyyaml 0.1\nRoot-Is-Purelib: false\nTag: $(WHEEL_TAG)\n' > $(BUILD_DIR)/wheel/pyyaml-$(PYYAML_VERSION).dist-info/WHEEL
 	@mkdir -p $(OUT_DIR)
 	cd $(THIS_DIR) && go run zip-wheel.go $(BUILD_DIR)/wheel $(WHEEL)

@@ -102,7 +102,24 @@ make clean              # wipe ./dist/ and each subdir's outputs
 
 The cpython, regex, PyYAML, cffi, pydantic-core, numpy and pandas builds
 also run on macOS; cryptography and duckdb download Linux tools, so they
-build on Linux (CI or the dev container).
+build on Linux.
+
+### In Docker (any machine)
+
+`make docker-build` runs the build in a Linux container with CI's
+toolchain ([`docker/Dockerfile`](./docker/Dockerfile)): the repo is
+mounted, and the build caches are Docker volumes, so rebuilds are
+incremental.
+
+```
+make docker-build                                    # make wheels
+make docker-build TARGET=duckdb-python ARGS='PYTHONS=3.15'
+make docker-shell                                    # a shell in it
+```
+
+To start clean, `docker volume rm particle-wheels-cache
+particle-wheels-cargo-target particle-wheels-cargo-registry`. Give
+Docker enough CPUs and memory: LTO and duckdb are heavy.
 
 First run is slow — CPython cross-builds + AWS-LC compile dominate.
 Incremental rebuilds are near-instant; child Makefiles handle their

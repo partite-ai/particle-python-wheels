@@ -40,6 +40,10 @@
 #   make index       # (re)generate ./dist/simple/ from ./dist/*.whl
 #   make <component> # build a single component (e.g. `make cffi`)
 #   make clean       # rm -rf ./dist/ and recurse `clean` into subdirs
+#   make docker-build [TARGET=duckdb-python] [ARGS='PYTHONS=3.15 LTO=full']
+#                    # run `make $(TARGET) $(ARGS)` in a Linux container
+#                    # with CI's toolchain (docker/Dockerfile)
+#   make docker-shell  # a shell in that container
 #
 # Debug symbols: append DEBUG=1 to build a single wheel with DWARF (-g,
 # no strip, optimization unchanged) for source-level debugging — e.g.
@@ -240,6 +244,33 @@ index: $(DIST_DIR)/.collected
 	 done
 	@echo "✓  PEP 503 index at $(INDEX_DIR)/"
 	@echo "   pip install --index-url file://$(abspath $(INDEX_DIR))/ <pkg>"
+
+# ---- docker: CI's environment on any machine ----------------------------
+# The repo is mounted at /src; the build caches are named volumes, so
+# rebuilds are incremental (unlike CI's). `docker volume rm` the three
+# particle-wheels-* volumes to start clean. Builds are memory-hungry
+# (LTO=full, duckdb): give Docker enough CPUs and memory.
+
+DOCKER        ?= docker
+DOCKER_IMAGE  ?= particle-python-wheels-build
+TARGET        ?= wheels
+ARGS          ?=
+DOCKER_RUN     = $(DOCKER) run --rm $(1) \
+                   -v $(THIS_DIR):/src -w /src \
+                   -v particle-wheels-cache:/root/.cache \
+                   -v particle-wheels-cargo-target:/root/cargo-target \
+                   -v particle-wheels-cargo-registry:/usr/local/cargo/registry \
+                   $(DOCKER_IMAGE)
+
+.PHONY: docker-image docker-build docker-shell
+docker-image:
+	$(DOCKER) build -t $(DOCKER_IMAGE) $(THIS_DIR)docker
+
+docker-build: docker-image
+	$(call DOCKER_RUN,) make $(TARGET) $(ARGS)
+
+docker-shell: docker-image
+	$(call DOCKER_RUN,-it) bash
 
 # ---- clean ---------------------------------------------------------------
 

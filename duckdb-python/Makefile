@@ -359,7 +359,7 @@ DPY_CFLAGS := -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
               -fvisibility=hidden -fvisibility-inlines-hidden \
               -DDUCKDB_WASM=1 \
               -DFSST_MUST_ALIGN \
-              -include $(THIS_DIR)../wasi-compat/no-langinfo-macros.h \
+              -include $(THIS_DIR)../wasi-compat/wasi-sdk-35.h \
               $(WASI_EMULATED_DEFS) \
               -fPIC -O2 $(DEBUG_CFLAGS) $(LTO_FLAGS) \
               -isystem $(CPYTHON_INCLUDE)

@@ -1,4 +1,7 @@
-# Release pipeline — runs on every `v*` tag.
+# Release pipeline — runs on every `v*` tag. To re-release an existing
+# tag, dispatch the workflow *on that tag*:
+#
+#   gh workflow run release.yml --ref v1.2.3
 #
 #   1. build:    cross-build the wheels (same setup as build.yml).
 #   2. release:  create a GitHub Release for the tag and upload the
@@ -22,16 +25,14 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # Dispatch on the tag itself (--ref vX.Y.Z), so what's built, released
+  # and deployed is always that tag's commit; the build job refuses other
+  # refs.
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Existing tag to (re)release"
-        required: true
 
-permissions:
-  contents: write   # gh release create + upload
-  pages: write
-  id-token: write   # actions/deploy-pages OIDC
+# Nothing by default; each job asks for what it needs. In particular the
+# build job, which runs third-party code, gets a read-only token.
+permissions: {}
 
 concurrency:
   group: release-pages
@@ -40,19 +41,28 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-
       - name: resolve tag
         id: resolve
+        env:
+          REF: ${{ github.ref }}
         run: |
-          if [[ -n "${{ inputs.tag }}" ]]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          tag="${REF#refs/tags/}"
+          if [[ "$REF" != refs/tags/* || ! "$tag" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "release runs on a v* tag (dispatch with --ref vX.Y.Z), not $REF" >&2
+            exit 1
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          # Don't leave the token in .git/config for the build to read.
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-wasi-toolchain
 
@@ -76,9 +86,9 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # gh release create + upload
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: dist
@@ -87,6 +97,7 @@ jobs:
       - name: create / update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
@@ -104,11 +115,17 @@ jobs:
   pages:
     needs: release
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read    # checkout; gh release view/download
+      pages: write
+      id-token: write   # actions/deploy-pages OIDC
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: regenerate simple/ index across all releases
         env:

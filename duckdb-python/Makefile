@@ -3,36 +3,32 @@
 # Phase 2 of the DuckDB port (phase 1 = ../duckdb, the core static lib).
 # Produces:
 #
-#   out/duckdb-$(DUCKDB_PYTHON_VERSION)-cp3XX-cp3XX-wasi_wasm32.whl
+#   out/duckdb-$(DUCKDB_PYTHON_VERSION)-cp314-abi3-wasi_wasm32.whl
 #
 # Build model (from upstream duckdb/duckdb-python, scikit-build-core +
-# CMake + pybind11):
+# CMake + nanobind):
 #
 #   * The binding's CMake does `add_subdirectory(${DUCKDB_SOURCE_PATH})`
 #     to BUILD DUCKDB CORE FROM SOURCE as part of the binding build —
 #     there is no prebuilt-libduckdb_static.a shortcut. So this build
 #     reconfigures + recompiles core (this time with a handful of
-#     extensions ON), then compiles the pybind11 binding on top.
+#     extensions ON), then compiles the nanobind binding on top.
 #     => ../duckdb/out/libduckdb_static.a is NOT reused here; phase 1's
 #        value was proving core compiles on wasi + producing the three
 #        porting patches, which this build reuses via ../duckdb/patches-duckdb.
 #
-#   * KEY FINDING that makes this tractable: the binding has NO
-#     compile-time dependency on numpy / pandas / pyarrow / Arrow-C++.
-#     Every "numpy"/"arrow" include in src/duckdb_py is duckdb's OWN
-#     header (duckdb_python/numpy/..., duckdb/common/arrow/... — the
-#     latter is DuckDB's Arrow C Data Interface, part of core) plus one
-#     header-only <pybind11/numpy.h>. numpy/pandas/pyarrow are touched
-#     only at RUNTIME through the Python C API, and are guarded behind
-#     .df()/.arrow()/.fetch_numpy() etc. So a standalone wheel works for
-#     .fetchall()-style usage; those methods raise ImportError if the
-#     optional module isn't installed. This is why we can ship duckdb
-#     before pandas/pyarrow wheels exist.
+#   * The binding needs numpy's C headers at compile time (one TU,
+#     numpy_array.cpp, calls PyArray_Empty); numpy itself stays optional
+#     at runtime. The headers come from our wasm numpy wheel (../numpy):
+#     the host numpy's would record the host's type sizes (8-byte long).
+#     pandas/pyarrow are touched only at runtime through the C API.
 #
-# Tagged cp3XX-cp3XX (not abi3): pybind11 uses the full CPython C API, so
-# it's built once per Python version (../python.mk; PYTHON=3.14 for 3.14).
+# Tagged abi3: since 2.0 the binding is nanobind built against CPython's
+# stable ABI (Py_LIMITED_API 3.12), as upstream ships it for 3.12+. So,
+# like ../cryptography, it's built once, against the oldest Python
+# (ABI3_WHEEL, ../python.mk), and loads on every version.
 #
-#   make toolchain   host venv (pybind11) + cmake into .toolchain/
+#   make toolchain   host venv (nanobind) + cmake into .toolchain/
 #   make configure   CMake configure only (cheap; validates cross-config)
 #   make wheel       full build + wheel assembly
 #   make all         toolchain → wheel
@@ -41,7 +37,7 @@
 # Prerequisite: the wasm CPython from ../cpython (libpython + headers). The `cpython` phony recurses into ../cpython on demand.
 #
 # NOTE on machine load: this rebuilds DuckDB core + extensions + the
-# pybind11 binding. pybind11 TUs are template-heavy (multi-GB each).
+# nanobind binding. The binding TUs are template-heavy (GBs each).
 # Build parallelism is capped exactly like ../duckdb (explicit JOBS
 # derived from cores AND memory) — never a bare `--parallel`.
 
@@ -50,16 +46,17 @@ THIS_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 # ---- versions / sources --------------------------------------------------
 
 # duckdb-python and duckdb core are released in lockstep; keep these equal.
-DUCKDB_VERSION        := 1.5.3
-DUCKDB_PYTHON_VERSION := 1.5.3
+DUCKDB_VERSION        := 2.0.1
+DUCKDB_PYTHON_VERSION := 2.0.1
 
 DUCKDB_PYTHON_TARBALL_URL := https://github.com/duckdb/duckdb-python/archive/refs/tags/v$(DUCKDB_PYTHON_VERSION).tar.gz
 # Core source for external/duckdb. Same tarball the sibling ../duckdb
 # subdir builds; we reuse its cached download + its porting patches.
 DUCKDB_TARBALL_URL := https://github.com/duckdb/duckdb/archive/refs/tags/v$(DUCKDB_VERSION).tar.gz
 
-# pybind11 3.x: Python 3.15 support (upstream builds 1.5.x with 3.x too).
-PYBIND11_VERSION := 3.1.0
+# nanobind: the binding's C++ <-> Python layer since duckdb-python 2.0
+# (its pyproject requires nanobind>=3.0).
+NANOBIND_VERSION := 3.1.0
 CMAKE_VERSION    := 3.30.5
 # binaryen's wasm-opt: post-link `-Oz` size pass on the finished module (stage 4),
 # ~20-25% smaller. It reads the module's target_features section, so no explicit
@@ -81,26 +78,31 @@ BINARYEN_VERSION := 130
 #
 # icu is omitted for size: it's the heaviest extension (much code + the multi-MB
 # icudt66 data blob in DATA), and costs timezone-aware / collation / Unicode-aware
-# ops. To restore it, add `icu` back here — the ICU porting patches
-# (../duckdb/patches-duckdb 0004/0005) apply whether or not it's built.
+# ops. To restore it, add `icu` back here and drop -DSKIP_EXTENSIONS=icu (2.0's
+# base extension config adds icu unless skipped; it implements ICU's
+# collation and calendars itself, so no ICU porting patches are needed).
 BUILD_EXTENSIONS := core_functions;parquet;json;inet;excel;httpfs
 
-# Out-of-tree extension sources. Pinned to the refs in v1.5.3's
+# Out-of-tree extension sources. Pinned to the refs in v2.0.1's
 # .github/config/extensions/<name>.cmake. We pre-fetch the GitHub archive
 # tarball and point DuckDB at it via the DUCKDB_<NAME>_DIRECTORY env
 # override, avoiding a git fetch during CMake configure (and the git
-# dependency it implies).
+# dependency it implies). That override also skips core's APPLY_PATCHES
+# step, so we apply core's .github/patches/extensions/<name>/ ourselves
+# (EXT_UPSTREAM_PATCH below).
 INET_REF         := fe7f60bb60245197680fb07ecd1629a1dc3d91c8
 INET_TARBALL_URL := https://github.com/duckdb/duckdb-inet/archive/$(INET_REF).tar.gz
-EXCEL_REF        := f4c72b5ef04a03b3a78a95b5a2ee94ba93e3178d
+EXCEL_REF        := 81bb84b115b97cc4edec4827714cac80da0127e1
 EXCEL_TARBALL_URL := https://github.com/duckdb/duckdb-excel/archive/$(EXCEL_REF).tar.gz
-HTTPFS_REF       := 52afb4204a3238d6ee132e83340f8d68c40ee91c
+HTTPFS_REF       := f71cfdb4bff85b9e15b1f3b842d9aa395aff0167
 HTTPFS_TARBALL_URL := https://github.com/duckdb/duckdb-httpfs/archive/$(HTTPFS_REF).tar.gz
 
 # httpfs needs source patching (curl/openssl → wasi:http transport) + our
 # wasi:http client sources, so it gets a prepare step (patch + copy-in)
 # beyond the plain tarball→DIRECTORY override the other out-of-tree exts use.
 HTTPFS_PATCHES := $(wildcard $(THIS_DIR)patches-httpfs/*.patch)
+# Patches to duckdb-python itself (its CMake), applied after extraction.
+DPY_PATCHES    := $(wildcard $(THIS_DIR)patches-dpy/*.patch)
 WASI_HTTP_DIR  := $(THIS_DIR)../duckdb-httpfs-wasi
 
 # excel's CMake does find_package(EXPAT/ZLIB/minizip-ng). We cross-build
@@ -114,7 +116,7 @@ MINIZIP_URL      := https://github.com/zlib-ng/minizip-ng/archive/refs/tags/$(MI
 
 # ---- build parallelism (see ../duckdb/Makefile for the full rationale) ---
 # Never a bare `--parallel`: with the Unix Makefiles generator that is
-# `make -j` unbounded and OOMs. pybind11 TUs are even more memory-hungry
+# `make -j` unbounded and OOMs. The binding's TUs are even more memory-hungry
 # than core's, so the memory cap matters more here.
 NPROC    := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
 MEM_GB   := $(shell awk '/MemTotal/ {printf "%d", $$2/1024/1024}' /proc/meminfo 2>/dev/null || sysctl -n hw.memsize 2>/dev/null | awk '{printf "%d", $$1/1024/1024/1024}' || echo 2)
@@ -135,35 +137,28 @@ CXX_EH_LIBDIR       := $(WASI_SYSROOT_SHARED)/eh
 
 # The wasm CPython (built by ../cpython; paths in ../python.mk).
 CPYTHON_DIR      := $(THIS_DIR)../cpython
+ABI3_WHEEL       := 1
 include $(THIS_DIR)../python.mk
 
-# Cross-compiling pybind11 against a wasm CPython takes TWO things, for
-# two different reasons (both needed):
+# The module is _duckdb.abi3.so in a cp3XX-abi3 wheel (cp3XX = the
+# ABI3_PYTHON floor, like ../cryptography).
+DPY_MODULE    := _duckdb.abi3.so
+DPY_WHEEL_TAG := $(PY_TAG)-abi3-wasi_wasm32
+
+# Cross-compiling against the wasm CPython with CMake's FindPython (which
+# the binding's CMakeLists uses, for nanobind):
 #
-#  1. _PYTHON_SYSCONFIGDATA_NAME + PYTHONPATH (set on the cmake env in
-#     the configure recipe). pybind's classic FindPythonLibsNew runs the
-#     HOST python to read EXT_SUFFIX + INCLUDEPY from sysconfig; pointing
-#     it at the TARGET's cross-built sysconfigdata makes those come back
-#     as the wasm values (.cpython-3XX-wasm32-wasi.so + the target
-#     include dir) instead of the host's. (Pyodide uses the same trick.)
-#
-#  2. -DPYBIND11_USE_CROSSCOMPILING=ON. FindPythonLibsNew ALSO checks
-#     pointer size via struct.calcsize('@P') — which is the *running*
-#     (host) interpreter's 8, not sysconfig — and FATAL-errors on the
-#     8-vs-4 mismatch. The sysconfig trick can't fix that (it's not a
-#     config var). This flag sets _PYBIND11_CROSSCOMPILING (CMAKE_CROSS-
-#     COMPILING is already true via the wasi toolchain), which skips the
-#     size check. The size value is otherwise unused for a MODULE build.
-#
-#  3. -DPYBIND11_PYTHONLIBS_OVERWRITE=OFF + explicit PYTHON_INCLUDE_DIR /
-#     PYTHON_MODULE_EXTENSION. The include dir pybind reads comes from
-#     sysconfig.get_path('platinclude') — a SCHEME path tied to the
-#     running (host) interpreter's prefix, which the sysconfigdata env
-#     trick does NOT redirect (it only overrides get_config_var). With
-#     OVERWRITE left ON (the default), pybind clobbers our explicit
-#     PYTHON_INCLUDE_DIR with that host path and the binding TUs include
-#     the host's pyport.h → "LONG_BIT definition appears wrong for
-#     platform". OVERWRITE=OFF makes pybind keep the values we pass.
+#  1. Python_EXECUTABLE is the HOST interpreter of the same version (the
+#     native build ../cpython makes), run with _PYTHON_SYSCONFIGDATA_NAME +
+#     PYTHONPATH pointing at the TARGET's cross-built sysconfigdata, so the
+#     config vars it reports are the wasm ones. (Pyodide does the same.)
+#  2. Python_INCLUDE_DIR / Python_NumPy_INCLUDE_DIR are given explicitly:
+#     the interpreter's own answers are host paths (sysconfig scheme paths
+#     and the host numpy), whose pyport.h / _numpyconfig.h are wrong for
+#     wasm32 ("LONG_BIT definition appears wrong for platform").
+#  3. Python_SOSABI=abi3 and SKBUILD_SABI_COMPONENT=Development.SABIModule
+#     (what scikit-build-core passes for py-api=cp312) make the binding
+#     build against the stable ABI.
 # (CPYTHON_SYSCONFIG_DIR / CPYTHON_SYSCONFIG_NAME come from ../python.mk.)
 
 # Sibling phase-1 subdir — we reuse its tarball cache + porting patches.
@@ -174,6 +169,11 @@ CORE_PATCHES := $(wildcard $(CORE_DIR)/patches-duckdb/*.patch)
 # .cache + out stay in-tree.
 WORKDIR       ?= $(HOME)/.cache/particle/wheels-duckdb-python/py$(PYTHON)-$(SDK_ID)
 TOOLCHAIN_DIR := $(WORKDIR)/toolchain
+
+# numpy's C headers, from our wasm numpy wheel for the same Python.
+NUMPY_VERSION      := 2.5.5
+NUMPY_WHEEL        := $(THIS_DIR)../numpy/out/numpy-$(NUMPY_VERSION)-$(WHEEL_TAG).whl
+NUMPY_WASM_INCLUDE := $(TOOLCHAIN_DIR)/numpy-wasm/numpy/_core/include
 BUILD_DIR     := $(WORKDIR)/build
 CACHE_DIR     := $(THIS_DIR).cache
 OUT_DIR       := $(THIS_DIR)out
@@ -217,7 +217,7 @@ CORE_TARBALL := $(CORE_DIR)/.cache/duckdb-$(DUCKDB_VERSION).tar.gz
 CORE_TARBALL_LOCAL := $(CACHE_DIR)/duckdb-$(DUCKDB_VERSION).tar.gz
 
 
-WHEEL := $(OUT_DIR)/duckdb-$(DUCKDB_PYTHON_VERSION)-$(WHEEL_TAG).whl
+WHEEL := $(OUT_DIR)/duckdb-$(DUCKDB_PYTHON_VERSION)-$(DPY_WHEEL_TAG).whl
 
 # Host arch for the CMake tarball.
 HOST_ARCH := $(shell uname -m)
@@ -244,7 +244,7 @@ BINARYEN_TARBALL_URL := https://github.com/WebAssembly/binaryen/releases/downloa
 BINARYEN_TARBALL     := $(CACHE_DIR)/binaryen-version_$(BINARYEN_VERSION)-$(BINARYEN_ARCH).tar.gz
 
 # ---- debug symbols (DEBUG=1) --------------------------------------------
-# `make DEBUG=1` adds DWARF (-g) to every TU (DuckDB core + the pybind11
+# `make DEBUG=1` adds DWARF (-g) to every TU (DuckDB core + the nanobind
 # binding + our support objects) without lowering optimization (-O2 stays,
 # build type stays Release) and never strips, so _duckdb.so can be debugged
 # at source level in a DWARF-aware wasm engine — handy for chasing C++
@@ -260,21 +260,18 @@ BINARYEN_TARBALL     := $(CACHE_DIR)/binaryen-version_$(BINARYEN_VERSION)-$(BINA
 # the .so grows accordingly; this is expected.
 DEBUG ?=
 DEBUG_CFLAGS := $(if $(DEBUG),-g,)
-# pybind11_add_module appends an UNCONDITIONAL post-build `llvm-strip` of the
-# module (pybind11_strip, see build.make), which deletes DWARF *and* collapses
-# the wasm name section to just exported symbols — so a plain -g build still
-# ships symbol-less (stack traces show wasm-function[NNNN] indices). For
-# DEBUG, redirect CMAKE_STRIP to a no-op (`true`) so that post-build step does
-# nothing and both the DWARF and the full function-name section survive.
+# nanobind_add_module strips the module at link time in Release
+# (nanobind_strip: -Wl,-s), which deletes DWARF *and* the name section, so a
+# plain -g build would still ship symbol-less (stack traces show
+# wasm-function[NNNN] indices). For DEBUG, DUCKDB_PY_NOSTRIP (our
+# patches-dpy/0002) turns that off, so the DWARF and the names survive.
 #
-# Otherwise it's STRIP_WRAP: wasi-sdk 35's llvm-strip (LLVM 23) deletes every
-# custom section, dylink.0 and target_features included (33's kept them).
-# Without dylink.0 the module can't be linked as a shared library at all, and
-# without target_features binaryen rejects its bulk-memory instructions. The
-# wrapper keeps both.
-NOOP_STRIP := $(shell command -v true || echo /bin/true)
-STRIP_WRAP := $(BUILD_DIR)/wasi-strip
-DEBUG_CMAKE_ARGS := -DCMAKE_STRIP=$(if $(DEBUG),$(NOOP_STRIP),$(STRIP_WRAP))
+# Otherwise the strip keeps dylink.0 (wasm-ld always does) and, through
+# STRIP_KEEP_FLAGS, target_features: binaryen reads the module's features
+# from it, and without it rejects the bulk-memory and exception-handling
+# code (wasm-opt: "memory.fill operations require bulk memory").
+DEBUG_CMAKE_ARGS := $(if $(DEBUG),-DDUCKDB_PY_NOSTRIP=ON,)
+STRIP_KEEP_FLAGS := $(if $(DEBUG),,-Wl,--keep-section=target_features)
 
 # ---- link-time optimization (LTO=1 | LTO=full | LTO=thin) ----------------
 # Opt-in, off by default. LTO is the only pass that collapses DuckDB's
@@ -386,7 +383,7 @@ DPY_CFLAGS := -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
 # $(LTO_FLAGS) at link: with LTO=1 the duckdb TUs are bitcode, so the final link
 # is where the whole-program LTO codegen happens — the flag must be present here
 # too for clang to drive wasm-ld's LTO plugin (this is the memory-heavy step).
-DPY_MODULE_LDFLAGS := -fwasm-exceptions $(LTO_FLAGS) $(LTO_LINK_FLAGS) \
+DPY_MODULE_LDFLAGS := -fwasm-exceptions $(LTO_FLAGS) $(LTO_LINK_FLAGS) $(STRIP_KEEP_FLAGS) \
                       -Wl,--no-entry \
                       -Wl,--unresolved-symbols=import-dynamic \
                       -Wl,--allow-undefined \
@@ -413,7 +410,7 @@ check-host-deps:
 	@command -v tar  >/dev/null || { echo "ERROR: tar not on PATH";  exit 1; }
 	@command -v patch >/dev/null || { echo "ERROR: patch not on PATH"; exit 1; }
 	@command -v go   >/dev/null || { echo "ERROR: go not on PATH (zip-wheel.go)"; exit 1; }
-	@command -v uv   >/dev/null || { echo "ERROR: uv not on PATH (host pybind11 venv)"; exit 1; }
+	@command -v uv   >/dev/null || { echo "ERROR: uv not on PATH (host nanobind venv)"; exit 1; }
 	@test -d $(WASI_SDK_PATH) || { echo "ERROR: WASI_SDK_PATH=$(WASI_SDK_PATH) missing"; exit 1; }
 
 # wasm CPython built on demand by ../cpython (its own up-to-date check).
@@ -421,10 +418,10 @@ cpython:
 	$(MAKE) -C $(CPYTHON_DIR) PYTHON=$(PYTHON)
 
 # =============================================================================
-# Stage 1: toolchain (host pybind11 venv + cmake)
+# Stage 1: toolchain (host nanobind venv + cmake + wasm numpy headers)
 # =============================================================================
 
-toolchain: $(CMAKE) $(HOST_PYTHON) $(WASM_OPT)
+toolchain: $(CMAKE) $(HOST_PYTHON) $(WASM_OPT) $(NUMPY_WASM_INCLUDE)
 
 $(CMAKE_TARBALL): | check-host-deps
 	@mkdir -p $(CACHE_DIR)
@@ -450,12 +447,25 @@ $(WASM_OPT): | $(BINARYEN_TARBALL)
 	@test -x $@ || (echo "binaryen tarball didn't ship bin/wasm-opt at $@"; exit 1)
 	@$@ --version
 
-# Host venv carries pybind11 only — we need its CMake config package
-# (find_package(pybind11 CONFIG)) and its headers, NOT a target python.
-$(HOST_PYTHON): | check-host-deps cpython
+# Host venv carries nanobind only: its CMake config package and the C++
+# sources nanobind_build_library compiles (for the target), NOT a target
+# python.
+$(HOST_PYTHON): $(THIS_DIR)Makefile | check-host-deps cpython
 	@mkdir -p $(TOOLCHAIN_DIR)
+	rm -rf $(HOST_PYVENV)
 	uv venv --python $(BUILD_PYTHON) $(HOST_PYVENV)
-	uv pip install --python $(HOST_PYTHON) pybind11==$(PYBIND11_VERSION)
+	uv pip install --python $(HOST_PYTHON) nanobind==$(NANOBIND_VERSION)
+
+$(NUMPY_WHEEL):
+	$(MAKE) -C $(THIS_DIR)../numpy PYTHON=$(PYTHON)
+
+# The headers only (numpy/_core/include), checked to be the wasm32 ones.
+$(NUMPY_WASM_INCLUDE): $(NUMPY_WHEEL)
+	rm -rf $(TOOLCHAIN_DIR)/numpy-wasm
+	@mkdir -p $(TOOLCHAIN_DIR)/numpy-wasm
+	unzip -q $(NUMPY_WHEEL) 'numpy/_core/include/*' -d $(TOOLCHAIN_DIR)/numpy-wasm
+	grep -q 'NPY_SIZEOF_LONG 4' $@/numpy/_numpyconfig.h
+	touch $@
 
 # =============================================================================
 # Stage 2: source fetch + extract + patch
@@ -479,7 +489,7 @@ $(CORE_TARBALL_LOCAL): | check-host-deps
 
 # Extract duckdb-python, extract core into external/duckdb, apply the
 # sibling's porting patches to core. Sentinel rebuilds on patch change.
-$(BUILD_DIR)/.patched: $(DPY_TARBALL) $(CORE_TARBALL_LOCAL) $(CORE_PATCHES)
+$(BUILD_DIR)/.patched: $(DPY_TARBALL) $(CORE_TARBALL_LOCAL) $(CORE_PATCHES) $(DPY_PATCHES)
 	@mkdir -p $(BUILD_DIR)/src
 	rm -rf $(DPY_SRC)
 	tar -xzf $(DPY_TARBALL) -C $(BUILD_DIR)/src
@@ -492,6 +502,10 @@ $(BUILD_DIR)/.patched: $(DPY_TARBALL) $(CORE_TARBALL_LOCAL) $(CORE_PATCHES)
 	@for p in $(CORE_PATCHES); do \
 	    echo "  applying core patch $$p"; \
 	    (cd $(CORE_SRC) && patch -p1 --no-backup-if-mismatch < $$p) || exit 1; \
+	done
+	@for p in $(DPY_PATCHES); do \
+	    echo "  applying duckdb-python patch $$p"; \
+	    (cd $(DPY_SRC) && patch -p1 --no-backup-if-mismatch < $$p) || exit 1; \
 	done
 	@# A re-extraction means every source file is newer than the existing
 	@# cmake-build, which (a) leaves the configured CMake build system stale and
@@ -508,14 +522,7 @@ $(BUILD_DIR)/.patched: $(DPY_TARBALL) $(CORE_TARBALL_LOCAL) $(CORE_PATCHES)
 # Stage 3: CMake configure
 # =============================================================================
 #
-# Cross-config notes (the fiddly part — pybind11 against a wasm CPython):
-#   * pybind11_DIR points find_package(pybind11 CONFIG) at the host
-#     venv's installed config package.
-#   * We hand pybind11/FindPython the TARGET (wasm) headers via
-#     PYTHON_INCLUDE_DIR and force the module extension so the output is
-#     named _duckdb$(EXT_SUFFIX). PYTHON_EXECUTABLE is the host
-#     venv's (only used by pybind for detection; nothing target-side
-#     runs at build time).
+# Cross-config notes: see "Cross-compiling against the wasm CPython" above.
 #   * Python symbols are NOT linked — DPY_MODULE_LDFLAGS resolves them as
 #     dynamic env imports at load (same model as the other wheels), so we
 #     deliberately avoid pointing PYTHON_LIBRARY at a hard link.
@@ -524,16 +531,27 @@ $(BUILD_DIR)/.patched: $(DPY_TARBALL) $(CORE_TARBALL_LOCAL) $(CORE_PATCHES)
 #     OFF (wasi can't fetch). BUILD_EXTENSIONS is our reduced set.
 
 # Out-of-tree extension source fetch (GitHub archive at the pinned ref).
+
+# Apply core's own patches for extension $(1) (the ones its APPLY_PATCHES
+# would, see above) to the extracted source in $(2).
+define EXT_UPSTREAM_PATCH
+	@for p in $(CORE_SRC)/.github/patches/extensions/$(1)/*.patch; do \
+	    [ -f "$$p" ] || continue; \
+	    echo "  applying upstream $(1) patch $$(basename $$p)"; \
+	    (cd $(2) && patch -p1 --no-backup-if-mismatch < $$p) || exit 1; \
+	done
+endef
 $(INET_TARBALL): | check-host-deps
 	@mkdir -p $(CACHE_DIR)
 	curl -fsSL -o $@.tmp $(INET_TARBALL_URL)
 	mv $@.tmp $@
 
-$(INET_SRC)/CMakeLists.txt: $(INET_TARBALL)
+$(INET_SRC)/CMakeLists.txt: $(INET_TARBALL) $(BUILD_DIR)/.patched
 	@mkdir -p $(BUILD_DIR)/ext-src
 	rm -rf $(INET_SRC)
 	tar -xzf $(INET_TARBALL) -C $(BUILD_DIR)/ext-src
 	@test -f $@ || { echo "ERROR: inet tarball missing CMakeLists.txt at $@"; exit 1; }
+	$(call EXT_UPSTREAM_PATCH,inet,$(INET_SRC))
 	touch $@
 
 $(EXCEL_TARBALL): | check-host-deps
@@ -550,22 +568,24 @@ $(HTTPFS_TARBALL): | check-host-deps
 # copy our wasi:http transport + vendored wit-bindgen bindings into src/.
 # Re-runs if a patch or the wasi client source changes.
 HTTPFS_WASI_SRCS := $(WASI_HTTP_DIR)/wasi_http_client.cpp $(WASI_HTTP_DIR)/http_client.c $(WASI_HTTP_DIR)/http_client.h
-$(HTTPFS_SRC)/.prepared: $(HTTPFS_TARBALL) $(HTTPFS_PATCHES) $(HTTPFS_WASI_SRCS)
+$(HTTPFS_SRC)/.prepared: $(HTTPFS_TARBALL) $(HTTPFS_PATCHES) $(HTTPFS_WASI_SRCS) $(BUILD_DIR)/.patched
 	@mkdir -p $(BUILD_DIR)/ext-src
 	rm -rf $(HTTPFS_SRC)
 	tar -xzf $(HTTPFS_TARBALL) -C $(BUILD_DIR)/ext-src
+	$(call EXT_UPSTREAM_PATCH,httpfs,$(HTTPFS_SRC))
 	@for p in $(HTTPFS_PATCHES); do \
 	    echo "  applying httpfs patch $$p"; \
 	    (cd $(HTTPFS_SRC) && patch -p1 --no-backup-if-mismatch < $$p) || exit 1; \
 	done
-	cp $(HTTPFS_WASI_SRCS) $(HTTPFS_SRC)/src/
+	cp $(HTTPFS_WASI_SRCS) $(HTTPFS_SRC)/src/http/
 	touch $@
 
-$(EXCEL_SRC)/CMakeLists.txt: $(EXCEL_TARBALL)
+$(EXCEL_SRC)/CMakeLists.txt: $(EXCEL_TARBALL) $(BUILD_DIR)/.patched
 	@mkdir -p $(BUILD_DIR)/ext-src
 	rm -rf $(EXCEL_SRC)
 	tar -xzf $(EXCEL_TARBALL) -C $(BUILD_DIR)/ext-src
 	@test -f $@ || { echo "ERROR: excel tarball missing CMakeLists.txt at $@"; exit 1; }
+	$(call EXT_UPSTREAM_PATCH,excel,$(EXCEL_SRC))
 	touch $@
 
 # ---- excel native deps: expat + minizip-ng (wasi static libs) -----------
@@ -633,16 +653,10 @@ configure: $(CMAKE_BUILD)/CMakeCache.txt
 # Depends on this Makefile too: the configure flags (build type, strip
 # redirect, debug flags) are defined here, so a change to our build logic
 # must reconfigure even when nothing upstream moved.
-$(STRIP_WRAP): $(THIS_DIR)Makefile
-	@mkdir -p $(@D)
-	printf '#!/bin/sh\nexec %s --keep-section=dylink.0 --keep-section=target_features "$$@"\n' \
-	  '$(WASI_SDK_PATH)/bin/llvm-strip' > $@
-	chmod +x $@
-
-$(CMAKE_BUILD)/CMakeCache.txt: $(STRIP_WRAP) $(BUILD_DIR)/.patched $(INET_SRC)/CMakeLists.txt $(EXCEL_SRC)/CMakeLists.txt $(EXCEL_DEPS) $(HTTPFS_SRC)/.prepared $(CMAKE) $(HOST_PYTHON) $(BUILD_MODE_STAMP) $(THIS_DIR)Makefile | cpython
+$(CMAKE_BUILD)/CMakeCache.txt: $(BUILD_DIR)/.patched $(INET_SRC)/CMakeLists.txt $(EXCEL_SRC)/CMakeLists.txt $(EXCEL_DEPS) $(HTTPFS_SRC)/.prepared $(CMAKE) $(HOST_PYTHON) $(NUMPY_WASM_INCLUDE) $(BUILD_MODE_STAMP) $(THIS_DIR)Makefile | cpython
 	@mkdir -p $(CMAKE_BUILD)
-	@PYBIND11_DIR=$$($(HOST_PYTHON) -m pybind11 --cmakedir); \
-	 echo "  pybind11 cmakedir: $$PYBIND11_DIR"; \
+	@NANOBIND_DIR=$$($(HOST_PYTHON) -m nanobind --cmake_dir); \
+	 echo "  nanobind cmake dir: $$NANOBIND_DIR"; \
 	 cd $(CMAKE_BUILD) && \
 	 _PYTHON_SYSCONFIGDATA_NAME=$(CPYTHON_SYSCONFIG_NAME) \
 	 PYTHONPATH=$(CPYTHON_SYSCONFIG_DIR) \
@@ -655,20 +669,21 @@ $(CMAKE_BUILD)/CMakeCache.txt: $(STRIP_WRAP) $(BUILD_DIR)/.patched $(INET_SRC)/C
 	    -DCMAKE_BUILD_TYPE=Release \
 	    -DCMAKE_PREFIX_PATH=$(EXCEL_DEPS_PREFIX) \
 	    -DZLIB_ROOT=$(ZLIB_ROOT) \
-	    -Dpybind11_DIR=$$PYBIND11_DIR \
-	    -DPYTHON_EXECUTABLE=$(HOST_PYTHON) \
-	    -DPYTHON_INCLUDE_DIR=$(CPYTHON_INCLUDE) \
-	    -DPYTHON_MODULE_EXTENSION=$(EXT_SUFFIX) \
-	    -DPYBIND11_FINDPYTHON=OFF \
-	    -DPYBIND11_USE_CROSSCOMPILING=ON \
-	    -DPYBIND11_PYTHONLIBS_OVERWRITE=OFF \
+	    -Dnanobind_ROOT=$$NANOBIND_DIR \
+	    -DPython_EXECUTABLE=$(HOST_PYTHON) \
+	    -DPython_INCLUDE_DIR=$(CPYTHON_INCLUDE) \
+	    -DPython_NumPy_INCLUDE_DIR=$(NUMPY_WASM_INCLUDE) \
+	    -DPython_SOABI=cpython-$(PY_NODOT)-wasm32-wasi \
+	    -DPython_SOSABI=abi3 \
+	    -DSKBUILD_SABI_COMPONENT=Development.SABIModule \
 	    -DDUCKDB_SOURCE_PATH=$(CORE_SRC) \
 	    -DBUILD_EXTENSIONS='$(BUILD_EXTENSIONS)' \
+	    -DSKIP_EXTENSIONS=icu \
 	    -DENABLE_EXTENSION_AUTOLOADING=OFF \
 	    -DENABLE_EXTENSION_AUTOINSTALL=OFF \
 	    -DDISABLE_THREADS=ON \
 	    -DENABLE_JEMALLOC=OFF \
-	    -DDISABLE_BUILTIN_HTTPLIB=ON \
+	    -DENABLE_BUILTIN_HTTPLIB=OFF \
 	    -DDUCKDB_EXPLICIT_PLATFORM=wasi_wasm32 \
 	    -DOVERRIDE_GIT_DESCRIBE=v$(DUCKDB_VERSION) \
 	    -DCMAKE_C_FLAGS='$(DPY_CFLAGS)' \
@@ -680,9 +695,9 @@ $(CMAKE_BUILD)/CMakeCache.txt: $(STRIP_WRAP) $(BUILD_DIR)/.patched $(INET_SRC)/C
 	    -DCMAKE_C_COMPILER_TARGET=wasm32-wasip2 \
 	    -DCMAKE_CXX_COMPILER_TARGET=wasm32-wasip2 \
 	    $(DEBUG_CMAKE_ARGS)
-	@# A reconfigure can change the post-build strip rule (DEBUG toggles
-	@# CMAKE_STRIP) without changing any object, so CMake would consider the
-	@# module up-to-date and never relink/re-run the strip step. Drop the
+	@# A reconfigure can change the link-time strip (DEBUG toggles
+	@# DUCKDB_PY_NOSTRIP) without changing any object, so CMake would consider
+	@# the module up-to-date and never relink it. Drop the
 	@# stale module so the next `cmake --build` relinks it (link-only — the
 	@# DWARF-bearing objects are cached and not recompiled).
 	@rm -f $(CMAKE_BUILD)/_duckdb*.so
@@ -718,11 +733,11 @@ $(MMAN_STUB_OBJ): $(MMAN_STUB_SRC) $(BUILD_MODE_STAMP) | $(CMAKE)
 WASM_EXPORTS_GRAPH := $(THIS_DIR)wasm-keep-exports.json
 KEEP_GRAPH         := $(THIS_DIR)keep-graph.py
 
-$(BUILD_DIR)/_duckdb$(EXT_SUFFIX): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN_OBJ) $(MMAN_STUB_OBJ) $(WASM_OPT) $(WASM_EXPORTS_GRAPH) $(KEEP_GRAPH)
+$(BUILD_DIR)/$(DPY_MODULE): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN_OBJ) $(MMAN_STUB_OBJ) $(WASM_OPT) $(WASM_EXPORTS_GRAPH) $(KEEP_GRAPH)
 	@echo "  building _duckdb with JOBS=$(JOBS) (nproc=$(NPROC), mem=$(MEM_GB)GB)"
 	$(CMAKE) --build $(CMAKE_BUILD) --parallel $(JOBS) --target _duckdb
-	@# Locate the built module (pybind names it _duckdb<EXT_SUFFIX>).
-	@found=$$(find $(CMAKE_BUILD) -name '_duckdb*.so' | head -1); \
+	@# Locate the built module (nanobind names it _duckdb.abi3.so).
+	@found=$$(find $(CMAKE_BUILD) -name '$(DPY_MODULE)' | head -1); \
 	 test -n "$$found" || { echo "ERROR: _duckdb module not found under $(CMAKE_BUILD)"; exit 1; }; \
 	 cp "$$found" $@; \
 	 printf '✓  _duckdb module (pre-opt): '; ls -lh $@ | awk '{print $$5}'
@@ -751,21 +766,21 @@ $(BUILD_DIR)/_duckdb$(EXT_SUFFIX): $(CMAKE_BUILD)/CMakeCache.txt $(EMULATED_MMAN
 # Stage 5: wheel assembly
 # =============================================================================
 # Layout (matches PyPI duckdb wheels, minus optional adbc/stubs for v0):
-#   _duckdb.cpython-3XX-wasm32-wasi.so   compiled pybind11 module (root)
+#   _duckdb.abi3.so                      compiled nanobind module (root)
 #   duckdb/                              pure-Python package (imports _duckdb)
 
 wheel: $(WHEEL)
 
-$(WHEEL): $(BUILD_DIR)/_duckdb$(EXT_SUFFIX)
+$(WHEEL): $(BUILD_DIR)/$(DPY_MODULE)
 	@rm -rf $(BUILD_DIR)/wheel
 	@mkdir -p $(BUILD_DIR)/wheel/duckdb
 	@mkdir -p $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info
 	cp -r $(DPY_SRC)/duckdb/. $(BUILD_DIR)/wheel/duckdb/
-	cp $(BUILD_DIR)/_duckdb$(EXT_SUFFIX) $(BUILD_DIR)/wheel/_duckdb$(EXT_SUFFIX)
+	cp $(BUILD_DIR)/$(DPY_MODULE) $(BUILD_DIR)/wheel/$(DPY_MODULE)
 	find $(BUILD_DIR)/wheel -name '__pycache__' -type d -exec rm -rf {} +
-	printf 'Metadata-Version: 2.1\nName: duckdb\nVersion: %s\nSummary: DuckDB analytical database, cross-built for wasm32-wasip2 (pybind11 binding; numpy/pandas/pyarrow optional at runtime)\nRequires-Python: >=3.10\nLicense: MIT\n' "$(DUCKDB_PYTHON_VERSION)" \
+	printf 'Metadata-Version: 2.1\nName: duckdb\nVersion: %s\nSummary: DuckDB analytical database, cross-built for wasm32-wasip2 (nanobind binding; numpy/pandas/pyarrow optional at runtime)\nRequires-Python: >=3.12\nLicense: MIT\n' "$(DUCKDB_PYTHON_VERSION)" \
 	  > $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info/METADATA
-	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-duckdb 0.1\nRoot-Is-Purelib: false\nTag: $(WHEEL_TAG)\n' \
+	printf 'Wheel-Version: 1.0\nGenerator: particle-wheels-duckdb 0.1\nRoot-Is-Purelib: false\nTag: $(DPY_WHEEL_TAG)\n' \
 	  > $(BUILD_DIR)/wheel/duckdb-$(DUCKDB_PYTHON_VERSION).dist-info/WHEEL
 	@mkdir -p $(OUT_DIR)
 	cd $(THIS_DIR) && go run zip-wheel.go $(BUILD_DIR)/wheel $(WHEEL)

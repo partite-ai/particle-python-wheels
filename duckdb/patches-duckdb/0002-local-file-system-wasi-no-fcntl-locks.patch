@@ -1,23 +1,24 @@
 --- a/src/common/local_file_system.cpp
 +++ b/src/common/local_file_system.cpp
-@@ -394,6 +394,7 @@
+@@ -300,6 +300,13 @@
+ 	if (flags.Lock() == FileLockType::NO_LOCK) {
+ 		return;
  	}
- #endif
- 
-+#ifndef __wasi__
- 	if (flags.Lock() != FileLockType::NO_LOCK) {
- 		// set lock on file
- 		// but only if it is not an input/output stream
-@@ -453,6 +454,12 @@
- 			}
- 		}
- 	}
-+#else
++#ifdef __wasi__
 +	// wasi-libc's fcntl() does not implement advisory locking (F_SETLK /
 +	// F_GETLK / F_RDLCK / F_WRLCK are undefined). A wasi DuckDB embedding
 +	// is single-process, so there is no cross-process contention to guard
-+	// against — treat any requested lock as a successful no-op.
++	// against: treat any requested lock as a successful no-op.
++	return;
++#else
+ 	// only attempt locking on regular files (not FIFOs/sockets)
+ 	auto file_type = StatsInternal(fd, path).file_type;
+ 	if (file_type == FileType::FILE_TYPE_FIFO || file_type == FileType::FILE_TYPE_SOCKET) {
+@@ -355,6 +362,7 @@
+ 	extended_error += ". See also https://duckdb.org/docs/current/connect/concurrency";
+ 	throw IOException({{"errno", std::to_string(retained_errno)}}, "Could not set lock on file \"%s\": %s", path,
+ 	                  extended_error);
 +#endif
+ }
  
- 	auto file_handle = make_uniq<UnixFileHandle>(*this, path, fd, flags);
- 	if (opener) {
+ bool LocalFileSystem::IsPrivateFile(const string &path_p, FileOpener *opener) {

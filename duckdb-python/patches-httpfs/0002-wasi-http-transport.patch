@@ -1,0 +1,91 @@
+diff --git a/src/http/http_settings.cpp b/src/http/http_settings.cpp
+index 8afe152..7f85f55 100644
+--- a/src/http/http_settings.cpp
++++ b/src/http/http_settings.cpp
+@@ -7,12 +7,17 @@
+ #include "duckdb/main/config.hpp"
+ #include "duckdb/logging/logger.hpp"
+ 
+-#ifndef __EMSCRIPTEN__
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ #include "http/httpfs_curl_client.hpp"
+ #endif
+ 
+ namespace duckdb {
+ 
++#if defined(__wasi__)
++// Defined in wasi_http_client.cpp: the wasi:http-backed HTTPUtil.
++shared_ptr<HTTPUtil> CreateWasiHTTPUtil(DatabaseInstance &db);
++#endif
++
+ namespace {
+ 
+ class HTTPFSWasmUtil : public HTTPFSUtil {
+@@ -102,7 +107,14 @@ static void SetHTTPClientImplementation(ClientContext &context, SetScope scope,
+ 		throw InvalidInputException("Unsupported option for httpfs_client_implementation, only `wasm` and "
+ 		                            "`default` are currently supported for duckdb-wasm");
+ 	}
+-#ifndef __EMSCRIPTEN__
++#if defined(__wasi__)
++	if (value == "default") {
++		return;
++	}
++	throw InvalidInputException("Unsupported option for httpfs_client_implementation, only `default` (wasi:http) "
++	                            "is supported on wasi");
++#endif
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	if (value == "curl" || value == "default") {
+ 		config.SetHTTPUtil(make_shared_ptr<HTTPFSCurlUtil>(ConnectionCachingEnabled(context), context.db.get()));
+ 		return;
+@@ -120,7 +132,7 @@ static void SetHTTPClientImplementation(ClientContext &context, SetScope scope,
+ 
+ static void SetHTTPConnectionCaching(ClientContext &context, SetScope scope, Value &parameter) {
+ 	RequireGlobalScope(scope, "httpfs_connection_caching");
+-#ifndef __EMSCRIPTEN__
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	auto &config = DBConfig::GetConfig(context);
+ 	auto &http_util = config.GetHTTPUtil();
+ 	if (http_util.GetName() == "HTTPFS-Curl") {
+@@ -182,7 +194,10 @@ void HTTPSettings::Initialize(DatabaseInstance &db) {
+ 		config.SetHTTPUtil(make_shared_ptr<HTTPFSWasmUtil>(http_util, db));
+ 		return;
+ 	}
+-#ifndef __EMSCRIPTEN__
++#if defined(__wasi__)
++	// wasi: route the transport through wasi:http (host-provided).
++	config.SetHTTPUtil(CreateWasiHTTPUtil(db));
++#elif !defined(__EMSCRIPTEN__)
+ 	config.SetHTTPUtil(make_shared_ptr<HTTPFSCurlUtil>(ConnectionCachingEnabled(config), db));
+ #else
+ 	config.SetHTTPUtil(make_shared_ptr<HTTPFSUtil>(db));
+diff --git a/src/http/httpfs_transport.cpp b/src/http/httpfs_transport.cpp
+index 3536498..5d8d21d 100644
+--- a/src/http/httpfs_transport.cpp
++++ b/src/http/httpfs_transport.cpp
+@@ -4,7 +4,7 @@
+ 
+ #include "duckdb/common/string_util.hpp"
+ 
+-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
++#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ #include <cerrno>
+ #include <fcntl.h>
+ #include <sys/resource.h>
+@@ -95,7 +95,7 @@ HTTPTransportReusePolicy HTTPFSUtil::GetTransportReusePolicy() const {
+ #endif
+ }
+ 
+-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
++#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ static bool IsDescriptorExhaustion(int error) {
+ 	return error == EMFILE || error == ENFILE;
+ }
+@@ -113,7 +113,7 @@ static bool DescriptorsExhausted(int &error) {
+ #endif
+ 
+ string HTTPFSUtil::DescribeRequestError(const string &client_error, int os_errno) {
+-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
++#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	int error = os_errno;
+ 	if (!IsDescriptorExhaustion(error) && !DescriptorsExhausted(error)) {
+ 		return client_error;

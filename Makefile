@@ -12,13 +12,13 @@
 #   pyyaml/          PyYAML wheel + libyaml.a cross-build.
 #   duckdb/          DuckDB cross-build as libduckdb_static.a + headers
 #                    for wasm32-wasip2. Supporting input, not a wheel.
-#   duckdb-python/   duckdb wheel.
+#   duckdb-python/   duckdb wheel (abi3: built once).
 #   numpy/, pandas/  numpy and pandas wheels.
 #
 # Python versions: python.mk lists them (PYTHON_VERSIONS). Every wheel
-# but cryptography is built once per version, since its extension only
-# loads on the Python it was compiled for; cryptography's is abi3, so
-# one build serves them all. PYTHONS limits a build to some versions:
+# but cryptography and duckdb is built once per version, since its
+# extension only loads on the Python it was compiled for; those two are
+# abi3, so one build serves them all. PYTHONS limits a build to some versions:
 #
 #   make PYTHONS=3.15
 #
@@ -74,7 +74,9 @@ PANDAS_DIR        := $(THIS_DIR)pandas
 
 # The wheels built once per Python version.
 PER_VERSION_DIRS := $(CFFI_DIR) $(PYDANTIC_CORE_DIR) $(REGEX_DIR) $(PYYAML_DIR) \
-                    $(DUCKDB_PYTHON_DIR) $(NUMPY_DIR) $(PANDAS_DIR)
+                    $(NUMPY_DIR) $(PANDAS_DIR)
+# The abi3 wheels, built once (against python.mk's ABI3_PYTHON).
+ABI3_DIRS := $(CRYPTOGRAPHY_DIR) $(DUCKDB_PYTHON_DIR)
 
 # $(call each-python,<dir>): make <dir> once per version in PYTHONS.
 each-python = set -e; for v in $(PYTHONS); do $(MAKE) -C $(1) PYTHON=$$v; done
@@ -143,13 +145,14 @@ duckdb:
 
 # duckdb-python builds the actual DuckDB Python wheel: it rebuilds core
 # (with a reduced extension set) and cross-compiles the upstream
-# pybind11 binding against the wasm CPython. No numpy/pandas/pyarrow at
-# compile time — those are runtime-optional. Needs the wasm CPython, so
-# it depends on cpython. (Reuses ../duckdb's core tarball + patches but
-# does its own core build, since the binding links CMake targets, not a
-# prebuilt .a.)
-duckdb-python: cpython
-	$(call each-python,$(DUCKDB_PYTHON_DIR))
+# nanobind binding against the wasm CPython. It's abi3, built once
+# against the oldest Python; its Makefile builds that CPython and the
+# numpy wheel whose C headers the binding compiles against (numpy,
+# pandas and pyarrow stay optional at runtime). (Reuses ../duckdb's core
+# tarball + patches but does its own core build, since the binding links
+# CMake targets, not a prebuilt .a.)
+duckdb-python:
+	$(MAKE) -C $(DUCKDB_PYTHON_DIR)
 
 # numpy cross-builds NumPy via meson-python against the wasm CPython
 # (BLAS-less, single-threaded, wasm SIMD128; emscripten code-path masquerade).
@@ -186,8 +189,10 @@ $(DIST_DIR)/.collected: cffi cryptography pydantic-core regex pyyaml \
 	    echo "cp $$w"; cp "$$w" $(DIST_DIR)/; \
 	  done; \
 	done; \
-	w=$$($(MAKE) -s --no-print-directory -C $(CRYPTOGRAPHY_DIR) print-wheel); \
-	echo "cp $$w"; cp "$$w" $(DIST_DIR)/
+	for d in $(ABI3_DIRS); do \
+	  w=$$($(MAKE) -s --no-print-directory -C $$d print-wheel); \
+	  echo "cp $$w"; cp "$$w" $(DIST_DIR)/; \
+	done
 	$(CHECK_PYTHON) -I $(THIS_DIR)scripts/check-wheel-abi.py \
 	  --stable-abi $(STABLE_ABI_TOML) $(DIST_DIR)/*.whl
 	cd $(DIST_DIR) && $(SHA256SUM) *.whl > SHA256SUMS
@@ -280,5 +285,5 @@ clean:
 	  for v in $(PYTHON_VERSIONS); do $(MAKE) -C $$d PYTHON=$$v clean; done; \
 	done
 	-$(MAKE) -C $(LIBFFI_DIR) clean
-	-$(MAKE) -C $(CRYPTOGRAPHY_DIR) clean
+	-for d in $(ABI3_DIRS); do $(MAKE) -C $$d clean; done
 	-$(MAKE) -C $(DUCKDB_DIR) clean

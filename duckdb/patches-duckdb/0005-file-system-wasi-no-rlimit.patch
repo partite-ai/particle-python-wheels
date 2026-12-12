@@ -1,0 +1,13 @@
+--- a/src/common/file_system.cpp
++++ b/src/common/file_system.cpp
+@@ -289,7 +289,9 @@
+ #endif
+ 
+ optional_idx FileSystem::GetFileDescriptorLimit() {
+-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
++	// wasi-libc has no getrlimit / RLIMIT_NOFILE: report no limit, as for
++	// emscripten.
++#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	struct rlimit limit;
+ 	if (getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY) {
+ 		return optional_idx();

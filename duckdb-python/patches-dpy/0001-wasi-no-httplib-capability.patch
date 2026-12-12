@@ -1,0 +1,27 @@
+--- a/cmake/duckdb_loader.cmake
++++ b/cmake/duckdb_loader.cmake
+@@ -289,7 +289,14 @@
+   #
+   # ENABLE_EXTENSION_LOAD=OFF also forces ENABLE_BUILTIN_HTTPLIB off, so
+   # loadable_extensions is checked first to report the knob at fault.
+-  foreach(capability loadable_extensions httplib)
++  # wasm32-wasip2 (particle): there is no httplib build (no sockets for it to
++  # use); httpfs installs a wasi:http client instead, so the module goes
++  # without the httplib capability.
++  set(capabilities loadable_extensions httplib)
++  if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
++    set(capabilities loadable_extensions)
++  endif()
++  foreach(capability IN LISTS capabilities)
+     if(NOT TARGET duckdb_${capability})
+       message(
+         FATAL_ERROR
+@@ -299,7 +306,7 @@
+   endforeach()
+ 
+   set(loader_extensions "")
+-  foreach(capability httplib loadable_extensions)
++  foreach(capability IN LISTS capabilities)
+     message(STATUS "Linking DuckDB capability: ${capability}")
+     target_link_libraries(${target_name} PRIVATE duckdb_${capability})
+     list(APPEND loader_extensions ${capability})

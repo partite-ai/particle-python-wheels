@@ -33,7 +33,7 @@ we ship.
 | pydantic-core | 2.50.5     | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |
 | regex         | 2026.12.10 | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |
 | PyYAML        | 6.0.4      | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |
-| duckdb        | 1.5.3      | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |
+| duckdb        | 2.0.1      | `cp314-abi3-wasi_wasm32` (one wheel, 3.14+)     |
 | numpy         | 2.5.5      | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |
 | pandas        | 3.1.2      | `cp314-cp314-wasi_wasm32`, `cp315-cp315-...`    |
 
@@ -50,9 +50,10 @@ pydantic pins exactly (`pydantic-core==X`).
 and where each one's CPython comes from. A C extension only loads on the
 Python minor version it was compiled for, unless it limits itself to
 CPython's stable ABI (abi3), so every wheel is built once per version and
-tagged `cpXY-cpXY` — except cryptography, which enables PyO3's abi3
-feature: it's built once, against the oldest version, and tagged
-`cp314-abi3`.
+tagged `cpXY-cpXY` — except cryptography (which enables PyO3's abi3
+feature) and duckdb (whose nanobind binding builds against the stable
+ABI, as upstream ships it): they're built once, against the oldest
+version, and tagged `cp314-abi3`.
 
 `scripts/check-wheel-abi.py` checks every wheel the build collects: a
 `cpXY-cpXY` wheel's modules must be named `.cpython-XY-...`, an abi3
@@ -74,10 +75,11 @@ Adding a version: add its `PYTHON_<minor>_*` block to `python.mk` and
 append it to `PYTHON_VERSIONS`. Every wheel then builds for it.
 
 duckdb, numpy and pandas form a data stack: duckdb bundles 6 extensions
-(parquet/json/icu/inet/excel + remote reads over `wasi:http`); numpy is
-BLAS-less with wasm SIMD128; pandas builds on numpy. duckdb's numpy/
-pandas/pyarrow integrations are runtime-optional (the methods raise
-`ImportError` if the module is absent).
+(core_functions/parquet/json/inet/excel + remote reads over `wasi:http`
+via httpfs); numpy is BLAS-less with wasm SIMD128; pandas builds on
+numpy. duckdb compiles against numpy's C headers (from the wasm numpy
+wheel), but its numpy/pandas/pyarrow integrations are runtime-optional
+(the methods raise `ImportError` if the module is absent).
 
 ## Build locally
 
@@ -211,26 +213,27 @@ pyyaml/          PyYAML wheel. Also cross-builds libyaml 0.2.5
                  inline — PyYAML's sdist dropped the
                  pre-generated .c. Heaviest of the hand-built wheels.
 
-duckdb/          DuckDB v1.5.3 cross-build as libduckdb_static.a +
+duckdb/          DuckDB v2.0.1 cross-build as libduckdb_static.a +
                  headers for wasm32-wasip2 (CMake + wasi-sdk;
                  -fwasm-exceptions, single-threaded, no builtin
                  extensions, no httplib). Phase 1: supporting static
-                 lib + the three core porting patches; not a wheel.
+                 lib + the core porting patches; not a wheel.
 
-duckdb-python/   DuckDB Python wheel.
+duckdb-python/   DuckDB Python wheel (abi3, built once).
                  Phase 2: rebuilds core and cross-compiles the upstream
-                 pybind11 binding against the wasm CPython. No
-                 numpy/pandas/pyarrow at compile time — they're
-                 runtime-optional (.df()/.arrow()/.fetch_numpy()
-                 raise ImportError if absent). Reuses duckdb/'s core
-                 tarball + patches.
+                 nanobind binding against the wasm CPython's stable
+                 ABI, with numpy's C headers from the wasm numpy
+                 wheel; numpy/pandas/pyarrow stay runtime-optional
+                 (.df()/.arrow()/.fetchnumpy() raise ImportError if
+                 absent). Reuses duckdb/'s core tarball + patches;
+                 patches-dpy/ adapts the binding's CMake to wasi.
                  Statically links 6 extensions (no runtime download):
-                 core_functions, parquet, json (in-tree); icu (in-tree,
-                 +2 ICU-vendored wasi patches); inet (out-of-tree, 0
-                 deps); excel (out-of-tree, needs cross-built expat +
-                 minizip-ng + cpython's zlib). httpfs is intentionally
-                 absent — it needs sockets/TLS wasi-libc lacks; a
-                 wasi:http-backed replacement is the path there.
+                 core_functions, parquet, json (in-tree); inet
+                 (out-of-tree, 0 deps); excel (out-of-tree, needs
+                 cross-built expat + minizip-ng + cpython's zlib);
+                 httpfs (out-of-tree, patches-httpfs/: curl and
+                 OpenSSL replaced by the wasi:http client in
+                 duckdb-httpfs-wasi/). icu is left out for size.
 
 numpy/           NumPy wheel.
                  meson-python cross-build against the wasm CPython:

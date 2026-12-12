@@ -9,12 +9,14 @@
  * which its guard skips, from bringing it back. Code that calls
  * nl_langinfo(ERA) would need the value; none of ours does.
  *
- * <exception>: libc++ no longer includes it from the headers DuckDB's
- * http_util.cpp relies on, which uses std::exception_ptr without
- * including it.
+ * <exception>, <stdio.h>: libc++ no longer includes them from the
+ * headers that code relied on: DuckDB's http_util.cpp uses
+ * std::exception_ptr, and nanobind's headers fprintf to stderr, without
+ * including them.
  */
 #include <langinfo.h>
 #undef ERA
+#include <stdio.h>
 
 #ifdef __cplusplus
 #include <exception>

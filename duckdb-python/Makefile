@@ -266,8 +266,15 @@ DEBUG_CFLAGS := $(if $(DEBUG),-g,)
 # ships symbol-less (stack traces show wasm-function[NNNN] indices). For
 # DEBUG, redirect CMAKE_STRIP to a no-op (`true`) so that post-build step does
 # nothing and both the DWARF and the full function-name section survive.
+#
+# Otherwise it's STRIP_WRAP: wasi-sdk 35's llvm-strip (LLVM 23) deletes every
+# custom section, dylink.0 and target_features included (33's kept them).
+# Without dylink.0 the module can't be linked as a shared library at all, and
+# without target_features binaryen rejects its bulk-memory instructions. The
+# wrapper keeps both.
 NOOP_STRIP := $(shell command -v true || echo /bin/true)
-DEBUG_CMAKE_ARGS := $(if $(DEBUG),-DCMAKE_STRIP=$(NOOP_STRIP),)
+STRIP_WRAP := $(BUILD_DIR)/wasi-strip
+DEBUG_CMAKE_ARGS := -DCMAKE_STRIP=$(if $(DEBUG),$(NOOP_STRIP),$(STRIP_WRAP))
 
 # ---- link-time optimization (LTO=1 | LTO=full | LTO=thin) ----------------
 # Opt-in, off by default. LTO is the only pass that collapses DuckDB's
@@ -626,7 +633,13 @@ configure: $(CMAKE_BUILD)/CMakeCache.txt
 # Depends on this Makefile too: the configure flags (build type, strip
 # redirect, debug flags) are defined here, so a change to our build logic
 # must reconfigure even when nothing upstream moved.
-$(CMAKE_BUILD)/CMakeCache.txt: $(BUILD_DIR)/.patched $(INET_SRC)/CMakeLists.txt $(EXCEL_SRC)/CMakeLists.txt $(EXCEL_DEPS) $(HTTPFS_SRC)/.prepared $(CMAKE) $(HOST_PYTHON) $(BUILD_MODE_STAMP) $(THIS_DIR)Makefile | cpython
+$(STRIP_WRAP): $(THIS_DIR)Makefile
+	@mkdir -p $(@D)
+	printf '#!/bin/sh\nexec %s --keep-section=dylink.0 --keep-section=target_features "$$@"\n' \
+	  '$(WASI_SDK_PATH)/bin/llvm-strip' > $@
+	chmod +x $@
+
+$(CMAKE_BUILD)/CMakeCache.txt: $(STRIP_WRAP) $(BUILD_DIR)/.patched $(INET_SRC)/CMakeLists.txt $(EXCEL_SRC)/CMakeLists.txt $(EXCEL_DEPS) $(HTTPFS_SRC)/.prepared $(CMAKE) $(HOST_PYTHON) $(BUILD_MODE_STAMP) $(THIS_DIR)Makefile | cpython
 	@mkdir -p $(CMAKE_BUILD)
 	@PYBIND11_DIR=$$($(HOST_PYTHON) -m pybind11 --cmakedir); \
 	 echo "  pybind11 cmakedir: $$PYBIND11_DIR"; \

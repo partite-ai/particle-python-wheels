@@ -65,7 +65,8 @@ def limits(data, pos):
 
 
 def wasm_needed(data):
-    """The shared libraries a wasm module's dylink.0 section NEEDs."""
+    """The shared libraries a wasm module's dylink.0 section NEEDs, or
+    None if it has no dylink.0 (so it can't be linked as a library)."""
     if data[:4] != b"\0asm":
         raise ValueError("not a wasm module")
     pos = 8
@@ -89,7 +90,7 @@ def wasm_needed(data):
                     sub += ssize
                 return []
         pos = end
-    return []
+    return None
 
 
 def wasm_imports(data):
@@ -150,7 +151,11 @@ def check_wheel(path, stable):
             m = MODULE_SUFFIX.search(member)
             if not m:
                 continue
-            missing = [lib for lib in wasm_needed(wheel.read(member))
+            needed = wasm_needed(wheel.read(member))
+            if needed is None:
+                problems.append(f"{member}: no dylink.0 section (stripped?), so it can't be loaded")
+                needed = []
+            missing = [lib for lib in needed
                        if not RUNTIME_LIBRARIES.match(lib) and lib not in carried]
             if missing:
                 problems.append(f"{member}: needs {', '.join(missing)}, which the runtime doesn't provide")

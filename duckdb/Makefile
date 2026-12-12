@@ -157,6 +157,7 @@ WASI_EMULATED_LIBS := -lwasi-emulated-signal \
 DUCKDB_EXTRA_CFLAGS := -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
                        -DDUCKDB_WASM=1 \
                        -DFSST_MUST_ALIGN \
+                       -include $(THIS_DIR)../wasi-compat/no-langinfo-macros.h \
                        $(WASI_EMULATED_DEFS) \
                        -fPIC -O2
 
